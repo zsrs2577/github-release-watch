@@ -1,0 +1,318 @@
+"""响应 DTO 白名单序列化（不得输出密钥/密码/TOTP/access token）。"""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..core.timeutil import to_iso
+from ..db.models import Audit, AuditLog, Release, Repo, Run, SessionRecord
+from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
+
+_DEFAULT_RISK = {"breaking": False, "security": False, "major": False}
+
+
+def _risk_flags(audit: Audit | None) -> dict[str, bool]:
+    if audit is None or not audit.risk_flags_json:
+        return dict(_DEFAULT_RISK)
+    try:
+        data = json.loads(audit.risk_flags_json)
+    except (ValueError, TypeError):
+        return dict(_DEFAULT_RISK)
+    if not isinstance(data, dict):
+        return dict(_DEFAULT_RISK)
+    return {key: bool(data.get(key, False)) for key in _DEFAULT_RISK}
+
+
+def _draft_json(audit: Audit | None) -> Any:
+    if audit is None or not audit.draft_json:
+        return None
+    try:
+        return json.loads(audit.draft_json)
+    except (ValueError, TypeError):
+        return None
+
+
+def _json_dict(raw: str | None) -> Any:
+    if not raw:
+        return None
+    try:
+        return json.loads(raw)
+    except (ValueError, TypeError):
+        return None
+
+
+def effective_interval(repo: Repo, values: dict[str, Any]) -> int:
+    if repo.interval_minutes is not None:
+        return int(repo.interval_minutes)
+    return int(values.get("repo_check_interval_minutes", 60))
+
+
+def effective_baseline(repo: Repo, values: dict[str, Any]) -> int:
+    if repo.baseline_entries is not None:
+        return int(repo.baseline_entries)
+    return int(values.get("baseline_entries", 10))
+
+
+def latest_release(db: Session, repo_id: int) -> Release | None:
+    return (
+        db.execute(
+            select(Release)
+            .where(Release.repo_id == repo_id)
+            .order_by(func.coalesce(Release.published_at, Release.fetched_at).desc(), Release.id.desc())
+            .limit(1)
+        )
+        .scalars()
+        .first()
+    )
+
+
+def pending_review_count(db: Session, repo_id: int) -> int:
+    total = db.execute(
+        select(func.count())
+        .select_from(Audit)
+        .join(Release, Release.id == Audit.release_id)
+        .where(Release.repo_id == repo_id, Audit.status.in_(("draft", "failed")))
+    ).scalar()
+    return int(total or 0)
+
+
+def repo_summary(db: Session, repo: Repo, values: dict[str, Any] | None = None) -> dict[str, Any]:
+    values = values or settings_service.get_effective_values(db)
+    latest = latest_release(db, repo.id)
+    return {
+        "id": repo.id,
+        "name": repo.name,
+        "url": repo.url,
+        "owner": repo.owner,
+        "repo": repo.repo,
+        "channel": repo.channel,
+        "source_strategy": repo.source_strategy,
+        "interval_minutes": repo.interval_minutes,
+        "effective_interval_minutes": effective_interval(repo, values),
+        "baseline_entries": repo.baseline_entries,
+        "effective_baseline_entries": effective_baseline(repo, values),
+        "proxy_mode": repo.proxy_mode,
+        "enabled": bool(repo.enabled),
+        "last_version": repo.last_version,
+        "last_checked_at": to_iso(repo.last_checked_at),
+        "last_success_at": to_iso(repo.last_success_at),
+        "next_check_at": to_iso(repo.next_check_at),
+        "last_error": repo.last_error,
+        "latest_release": (
+            {
+                "version": latest.version,
+                "published_at": to_iso(latest.published_at),
+                "is_prerelease": bool(latest.is_prerelease),
+                "source_url": latest.source_url,
+            }
+            if latest is not None
+            else None
+        ),
+        "pending_reviews": pending_review_count(db, repo.id),
+        "created_at": to_iso(repo.created_at),
+        "updated_at": to_iso(repo.updated_at),
+    }
+
+
+def run_serializer(run: Run, repo_name: str | None) -> dict[str, Any]:
+    return {
+        "id": run.id,
+        "repo_id": run.repo_id,
+        "repo_name": repo_name,
+        "trigger": run.trigger,
+        "status": run.status,
+        "started_at": to_iso(run.started_at),
+        "finished_at": to_iso(run.finished_at),
+        "route": run.route,
+        "fetched_count": int(run.fetched_count or 0),
+        "new_count": int(run.new_count or 0),
+        "deferred_count": int(run.deferred_count or 0),
+        "error": run.error,
+        "meta": _json_dict(run.meta_json) or {},
+    }
+
+
+def recent_runs(db: Session, limit: int = 5, repo_id: int | None = None) -> list[dict[str, Any]]:
+    statement = (
+        select(Run, Repo.name)
+        .join(Repo, Repo.id == Run.repo_id)
+        .order_by(Run.started_at.desc(), Run.id.desc())
+        .limit(limit)
+    )
+    if repo_id is not None:
+        statement = statement.where(Run.repo_id == repo_id)
+    rows = db.execute(statement).all()
+    return [run_serializer(run, name) for run, name in rows]
+
+
+def repo_detail(db: Session, repo: Repo) -> dict[str, Any]:
+    values = settings_service.get_effective_values(db)
+    summary = repo_summary(db, repo, values)
+    total_releases = int(
+        db.execute(select(func.count()).select_from(Release).where(Release.repo_id == repo.id)).scalar() or 0
+    )
+    status_rows = db.execute(
+        select(Audit.status, func.count())
+        .select_from(Audit)
+        .join(Release, Release.id == Audit.release_id)
+        .where(Release.repo_id == repo.id)
+        .group_by(Audit.status)
+    ).all()
+    by_status = {status: int(count) for status, count in status_rows}
+    audited = sum(by_status.values())
+    stats = {
+        "releases": total_releases,
+        "approved": by_status.get("approved", 0),
+        "draft": by_status.get("draft", 0),
+        "rejected": by_status.get("rejected", 0),
+        "failed": by_status.get("failed", 0),
+        "no_audit": max(0, total_releases - audited),
+    }
+    return {**summary, "stats": stats, "recent_runs": recent_runs(db, 5, repo.id)}
+
+
+def audit_summary(audit: Audit | None) -> dict[str, Any] | None:
+    if audit is None:
+        return None
+    return {
+        "id": audit.id,
+        "status": audit.status,
+        "confidence": audit.confidence,
+        "high_risk": bool(audit.high_risk),
+        "risk_flags": _risk_flags(audit),
+        "reviewed_at": to_iso(audit.reviewed_at),
+        "model": audit.model,
+    }
+
+
+def audit_detail(audit: Audit | None) -> dict[str, Any] | None:
+    if audit is None:
+        return None
+    return {
+        "id": audit.id,
+        "status": audit.status,
+        "prompt_version": audit.prompt_version,
+        "model": audit.model,
+        "draft_json": _draft_json(audit),
+        "draft_md": audit.draft_md,
+        "final_md": audit.final_md,
+        "confidence": audit.confidence,
+        "high_risk": bool(audit.high_risk),
+        "risk_flags": _risk_flags(audit),
+        "tokens_in": int(audit.tokens_in or 0),
+        "tokens_out": int(audit.tokens_out or 0),
+        "cost_usd": float(audit.cost_usd or 0.0),
+        "error": audit.error,
+        "review_note": audit.review_note,
+        "reviewed_at": to_iso(audit.reviewed_at),
+        "created_at": to_iso(audit.created_at),
+        "updated_at": to_iso(audit.updated_at),
+    }
+
+
+def version_list_item(release: Release, audit: Audit | None) -> dict[str, Any]:
+    return {
+        "id": release.id,
+        "version": release.version,
+        "published_at": to_iso(release.published_at),
+        "is_prerelease": bool(release.is_prerelease),
+        "is_baseline": bool(release.is_baseline),
+        "body_source": release.body_source,
+        "source_url": release.source_url,
+        "fetched_at": to_iso(release.fetched_at),
+        "audit": audit_summary(audit),
+    }
+
+
+def release_detail(release: Release, repo: Repo, audit: Audit | None) -> dict[str, Any]:
+    return {
+        "id": release.id,
+        "repo": {
+            "id": repo.id,
+            "name": repo.name,
+            "owner": repo.owner,
+            "repo": repo.repo,
+            "url": repo.url,
+        },
+        "version": release.version,
+        "published_at": to_iso(release.published_at),
+        "is_prerelease": bool(release.is_prerelease),
+        "is_baseline": bool(release.is_baseline),
+        "source_url": release.source_url,
+        "raw_body": release.raw_body,
+        "body_source": release.body_source,
+        "raw_hash": release.raw_hash,
+        "fetched_at": to_iso(release.fetched_at),
+        "audit": audit_detail(audit),
+    }
+
+
+def review_item(release: Release, repo: Repo, audit: Audit) -> dict[str, Any]:
+    return {
+        "release_id": release.id,
+        "version": release.version,
+        "repo_id": repo.id,
+        "repo_name": repo.name,
+        "published_at": to_iso(release.published_at),
+        "source_url": release.source_url,
+        "audit": {
+            "id": audit.id,
+            "status": audit.status,
+            "confidence": audit.confidence,
+            "high_risk": bool(audit.high_risk),
+            "risk_flags": _risk_flags(audit),
+            "model": audit.model,
+            "updated_at": to_iso(audit.updated_at),
+        },
+        "draft_md": audit.draft_md,
+        "final_md": audit.final_md,
+        "review_note": audit.review_note,
+        "error": audit.error,
+    }
+
+
+def audit_log_item(row: AuditLog) -> dict[str, Any]:
+    return {
+        "id": row.id,
+        "ts": to_iso(row.ts),
+        "session_id": row.session_id,
+        "ip": row.ip,
+        "action": row.action,
+        "target": row.target,
+        "detail": _json_dict(row.detail_json),
+        "result": row.result,
+    }
+
+
+def github_oauth_meta(db: Session, runtime: Any, callback: str) -> dict[str, Any]:
+    status = github_oauth.oauth_status(db, runtime, callback)
+    return status
+
+
+def settings_response(db: Session, runtime: Any, request: Any) -> dict[str, Any]:
+    values = settings_service.get_effective_values(db)
+    callback = github_oauth.callback_url(db, request)
+    meta: dict[str, Any] = {
+        "version": runtime.version,
+    }
+    meta.update(auth.password_meta(db, runtime))
+    meta.update(
+        {
+            "totp_configured": auth.totp_configured(runtime),
+            "llm_configured": settings_service.llm_configured(db),
+            "github_oauth": github_oauth_meta(db, runtime, callback),
+            "data_dir": str(runtime.config.data_dir),
+            "listening": {"host": runtime.config.host, "port": int(runtime.config.port)},
+        }
+    )
+    return {
+        "values": values,
+        "secrets": settings_service.secrets_status(db),
+        "defaults": settings_service.default_values(),
+        "sensitive_keys": settings_service.sensitive_keys(),
+        "meta": meta,
+    }

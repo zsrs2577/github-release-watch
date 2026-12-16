@@ -1,0 +1,360 @@
+"""DB jobs 调度器：后台线程 + ThreadPoolExecutor，支持租约回收、并发上限与重试退避。"""
+
+from __future__ import annotations
+
+import concurrent.futures
+import threading
+from datetime import timedelta
+from typing import Any
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from ..core.logging import get_logger
+from ..core.timeutil import to_iso, utcnow
+from ..db.models import Job, Repo
+from . import fetcher, github, jobs, llm, settings as settings_service
+
+logger = get_logger("scheduler")
+
+PERMANENT_ERRORS = (
+    fetcher.FetchPermanentError,
+    llm.LLMNotConfigured,
+    llm.LLMConfigError,
+    llm.LLMBudgetExhausted,
+    llm.AuditValidationError,
+)
+RETRYABLE_ERRORS = (
+    llm.LLMUpstreamError,
+    github.UpstreamError,
+    fetcher.FetchError,
+)
+
+
+def _error_text(exc: BaseException, limit: int = 500) -> str:
+    return github.sanitize_message(str(exc) or exc.__class__.__name__, limit=limit)
+
+
+class Scheduler:
+    """单进程调度器；``tick()`` 可被测试直接调用。"""
+
+    def __init__(self, runtime: Any, *, start_thread: bool = True) -> None:
+        self.runtime = runtime
+        runtime.scheduler = self
+        self._thread: threading.Thread | None = None
+        self._stop_event = threading.Event()
+        self._wake_event = threading.Event()
+        self._tick_lock = threading.Lock()
+        self._futures: set[concurrent.futures.Future[Any]] = set()
+        self._futures_lock = threading.Lock()
+        self._fetch_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=8, thread_name_prefix="grw-fetch"
+        )
+        self._llm_pool = concurrent.futures.ThreadPoolExecutor(
+            max_workers=8, thread_name_prefix="grw-llm"
+        )
+        self._closed = False
+        self.last_tick_at: Any = None
+        self.last_error: str | None = None
+        if start_thread:
+            self.start()
+
+    # ------------------------------------------------------------------
+    # 生命周期
+    # ------------------------------------------------------------------
+    @property
+    def running(self) -> bool:
+        thread = self._thread
+        return bool(thread is not None and thread.is_alive())
+
+    def start(self) -> None:
+        if self._closed or self.running:
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._run, name="grw-scheduler", daemon=True)
+        self._thread.start()
+
+    def wake(self) -> None:
+        self._wake_event.set()
+
+    def stop(self, timeout: float = 10.0) -> None:
+        if self._closed:
+            return
+        self._closed = True
+        self._stop_event.set()
+        self._wake_event.set()
+        thread = self._thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=timeout)
+        self._wait_futures(timeout)
+        self._fetch_pool.shutdown(wait=False, cancel_futures=False)
+        self._llm_pool.shutdown(wait=False, cancel_futures=False)
+        self._thread = None
+
+    def _poll_seconds(self) -> float:
+        try:
+            with self.runtime.session() as db:
+                value = int(settings_service.get_setting(db, "scheduler_poll_seconds"))
+            return float(max(2, min(60, value)))
+        except Exception:  # pragma: no cover
+            return 5.0
+
+    def _run(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.tick()
+            except Exception as exc:  # noqa: BLE001 - 调度线程不得退出
+                self.last_error = _error_text(exc)
+                logger.exception("调度循环异常：%s", self.last_error)
+            poll = self._poll_seconds()
+            self._wake_event.wait(poll)
+            self._wake_event.clear()
+        self._wait_futures(8.0)
+
+    # ------------------------------------------------------------------
+    # tick
+    # ------------------------------------------------------------------
+    def _tick_once(self) -> int:
+        if self._closed:
+            return 0
+        with self._tick_lock:
+            claimed: list[tuple[str, int]] = []
+            try:
+                with self.runtime.session() as db:
+                    now = utcnow()
+                    values = settings_service.get_effective_values(db)
+                    self._reclaim_expired(db, values, now)
+                    if values.get("scheduler_enabled", True):
+                        self._enqueue_due_repos(db, now)
+                    claimed = self._claim_jobs(db, values, now)
+                self.last_tick_at = utcnow()
+                self.last_error = None
+            except Exception as exc:
+                self.last_error = _error_text(exc)
+                logger.exception("调度 tick 失败：%s", self.last_error)
+                raise
+            for kind, job_id in claimed:
+                self._submit(kind, job_id)
+            submitted = len(claimed)
+        return submitted
+
+    def tick(self, *, wait: bool = False, timeout: float = 60.0) -> int:
+        """一次调度：回收租约 → 到点入队 → 按并发领取并提交执行。返回提交任务数。
+
+        ``wait=True`` 时等待本轮任务完成并继续领取后续入队的任务（例如抓取完成后
+        产生的审核任务），便于测试与手动触发时同步完成。
+        """
+
+        if not wait:
+            return self._tick_once()
+        total = 0
+        for _ in range(20):
+            submitted = self._tick_once()
+            total += submitted
+            if submitted == 0:
+                break
+            self._wait_futures(timeout)
+        return total
+
+    def _enqueue_due_repos(self, db: Session, now: Any) -> None:
+        repos = (
+            db.execute(
+                select(Repo)
+                .where(Repo.enabled.is_(True))
+                .where((Repo.next_check_at.is_(None)) | (Repo.next_check_at <= now))
+                .order_by(Repo.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        for repo in repos:
+            jobs.enqueue_fetch(db, repo.id, "schedule")
+        if repos:
+            db.flush()
+
+    def _reclaim_expired(self, db: Session, values: dict[str, Any], now: Any) -> None:
+        max_attempts = int(values.get("job_max_attempts", 3))
+        expired = (
+            db.execute(
+                select(Job)
+                .where(Job.status == "running")
+                .where(Job.leased_until.is_not(None))
+                .where(Job.leased_until < now)
+                .order_by(Job.id.asc())
+            )
+            .scalars()
+            .all()
+        )
+        for job in expired:
+            error = "任务租约过期，执行进程可能已中断"
+            job.last_error = error
+            job.leased_until = None
+            job.updated_at = now
+            if int(job.attempts or 0) >= max_attempts:
+                job.status = "failed"
+                self._finalize_failure(db, job, error, permanent=True)
+            else:
+                job.status = "queued"
+                job.available_at = now
+            logger.warning("回收过期租约任务 #%s（%s）", job.id, job.kind)
+        if expired:
+            db.flush()
+
+    def _claim_jobs(self, db: Session, values: dict[str, Any], now: Any) -> list[tuple[str, int]]:
+        fetch_limit = int(values.get("fetch_concurrency", 2))
+        llm_limit = int(values.get("llm_concurrency", 2))
+        lease_seconds = int(values.get("job_lease_seconds", 600))
+        claimed: list[tuple[str, int]] = []
+        for kind, limit in ((jobs.JOB_FETCH, fetch_limit), (jobs.JOB_AUDIT, llm_limit)):
+            running = jobs.count_jobs(db, kind=kind, status="running")
+            available = max(0, limit - running)
+            if available <= 0:
+                continue
+            candidates = (
+                db.execute(
+                    select(Job)
+                    .where(Job.kind == kind, Job.status == "queued", Job.available_at <= now)
+                    .order_by(Job.priority.desc(), Job.id.asc())
+                    .limit(available)
+                )
+                .scalars()
+                .all()
+            )
+            for job in candidates:
+                job.status = "running"
+                job.attempts = int(job.attempts or 0) + 1
+                job.leased_until = now + timedelta(seconds=lease_seconds)
+                job.updated_at = now
+                claimed.append((kind, job.id))
+            if candidates:
+                db.flush()
+        return claimed
+
+    # ------------------------------------------------------------------
+    # 执行与失败处理
+    # ------------------------------------------------------------------
+    def _submit(self, kind: str, job_id: int) -> None:
+        pool = self._fetch_pool if kind == jobs.JOB_FETCH else self._llm_pool
+        try:
+            future = pool.submit(_run_claimed_job, self.runtime, job_id)
+        except RuntimeError:  # 调度器关闭后不再提交
+            return
+        with self._futures_lock:
+            self._futures.add(future)
+        future.add_done_callback(self._forget_future)
+
+    def _forget_future(self, future: concurrent.futures.Future[Any]) -> None:
+        with self._futures_lock:
+            self._futures.discard(future)
+
+    def _wait_futures(self, timeout: float) -> None:
+        with self._futures_lock:
+            futures = list(self._futures)
+        if futures:
+            concurrent.futures.wait(futures, timeout=timeout)
+
+    def _finalize_failure(self, db: Session, job: Job, error: str, *, permanent: bool) -> None:
+        if job.kind == jobs.JOB_FETCH:
+            fetcher.record_fetch_failure(db, self.runtime, job, error, permanent=permanent)
+        elif job.kind == jobs.JOB_AUDIT:
+            payload = jobs.get_job_payload(job)
+            release_id = payload.get("release_id")
+            if release_id is not None:
+                llm.mark_audit_failed(db, self.runtime, int(release_id), error)
+
+    # ------------------------------------------------------------------
+    # 状态
+    # ------------------------------------------------------------------
+    def failure_state(self, job_id: int, error_message: str, *, permanent: bool) -> None:
+        """由工作线程调用：按重试策略更新任务状态，耗尽/永久失败时写业务失败结果。"""
+
+        runtime = self.runtime
+        with runtime.session() as db:
+            job = db.get(Job, job_id)
+            if job is None or job.status != "running":
+                return
+            now = utcnow()
+            error = github.sanitize_message(error_message, limit=500)
+            job.last_error = error
+            job.leased_until = None
+            job.updated_at = now
+            max_attempts = int(settings_service.get_setting(db, "job_max_attempts"))
+            if permanent or int(job.attempts or 0) >= max_attempts:
+                job.status = "failed"
+                self._finalize_failure(db, job, error, permanent=permanent)
+                logger.warning("任务 #%s（%s）最终失败：%s", job.id, job.kind, error)
+            else:
+                backoff = min(30 * (2 ** max(0, int(job.attempts or 1) - 1)), 300)
+                job.status = "queued"
+                job.available_at = now + timedelta(seconds=backoff)
+                logger.warning(
+                    "任务 #%s（%s）失败（第 %s 次尝试），%ss 后重试：%s",
+                    job.id,
+                    job.kind,
+                    job.attempts,
+                    backoff,
+                    error,
+                )
+            db.flush()
+
+    def status(self, db: Session) -> dict[str, Any]:
+        """供 /api/status 使用的调度器快照。"""
+
+        now = utcnow()
+        values = settings_service.get_effective_values(db)
+        active_fetch = jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="running")
+        active_llm = jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="running")
+        return {
+            "enabled": bool(values.get("scheduler_enabled", True)),
+            "running": self.running,
+            "last_tick_at": to_iso(self.last_tick_at),
+            "poll_seconds": int(values.get("scheduler_poll_seconds", 5)),
+            "active_fetch": active_fetch,
+            "active_llm": active_llm,
+            "queue": {
+                "queued": jobs.count_jobs(db, status="queued"),
+                "running": jobs.count_jobs(db, status="running"),
+                "queued_fetch": jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="queued"),
+                "queued_llm": jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="queued"),
+                "failed_last_24h": jobs.count_failed_since(db, now - timedelta(hours=24)),
+            },
+            "last_error": self.last_error,
+        }
+
+
+def _run_claimed_job(runtime: Any, job_id: int) -> None:
+    """在 executor 线程中执行单个任务；异常转换为永久/可重试失败。"""
+
+    scheduler = getattr(runtime, "scheduler", None)
+    handler = scheduler
+    try:
+        with runtime.session() as db:
+            job = db.get(Job, job_id)
+            kind = job.kind if job is not None else None
+        if kind == jobs.JOB_FETCH:
+            fetcher.execute_fetch_job(runtime, job_id)
+        elif kind == jobs.JOB_AUDIT:
+            llm.execute_audit_job(runtime, job_id)
+        elif kind is not None:  # 未知任务类型：直接完成，避免死循环
+            with runtime.session() as db:
+                job = db.get(Job, job_id)
+                if job is not None and job.status == "running":
+                    job.status = "done"
+                    job.leased_until = None
+                    job.updated_at = utcnow()
+    except PERMANENT_ERRORS as exc:
+        logger.warning("任务 #%s 永久失败：%s", job_id, _error_text(exc))
+        if handler is not None:
+            handler.failure_state(job_id, _error_text(exc), permanent=True)
+    except RETRYABLE_ERRORS as exc:
+        logger.warning("任务 #%s 失败（可重试）：%s", job_id, _error_text(exc))
+        if handler is not None:
+            handler.failure_state(job_id, _error_text(exc), permanent=False)
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("任务 #%s 执行异常", job_id)
+        if handler is not None:
+            handler.failure_state(job_id, _error_text(exc), permanent=False)
+
+
+def attach_scheduler(runtime: Any, scheduler: Scheduler) -> None:
+    runtime.scheduler = scheduler

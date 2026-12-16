@@ -1,0 +1,303 @@
+# =============================================================================
+# GitHub Release Watch · CI/CD
+# =============================================================================
+# 触发：push 到 dev / main、push 标签 v*、pull_request、workflow_dispatch。
+#
+# Job：
+#   backend   ：Python 3.14 + uv 0.13.6，pytest
+#   frontend  ：Node 24，npm ci + type-check + build
+#   image     ：非 PR 且 dev/main/v*/workflow_dispatch：构建并推送镜像到 GHCR，
+#               标签 = 分支名 / v* tag / 版本号（backend/pyproject.toml）/ sha-短 / sha-完整，
+#               main 额外推送 latest
+#   image-pr  ：仅 PR：构建镜像但不推送（验证 Dockerfile 与前端/后端构建）
+#   smoke     ：拉取刚推送的 sha 与版本标签，以只读根文件系统运行容器并轮询 /healthz
+#
+# 说明：
+# - 只使用内置 GITHUB_TOKEN（不需要任何 GitHub Secrets）：推送需要 packages: write，
+#   拉取需要 packages: read；PR 不登录、不推送；
+# - 镜像只在 GitHub Actions 构建；本地/服务器只拉取远端镜像（见 deploy/README.md）；
+# - 平台仅 linux/amd64；Runners 为 GitHub 托管机器，直接访问 GHCR，不使用内网代理
+#   http://192.168.4.5:7897。
+# =============================================================================
+name: CI
+
+on:
+  push:
+    branches:
+      - dev
+      - main
+    tags:
+      - "v*"
+  pull_request:
+  workflow_dispatch:
+
+# 默认最小权限：只读仓库内容；推送/拉取镜像的 Job 单独声明 packages 权限。
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  # ---------------------------------------------------------------------------
+  # 后端测试：Python 3.14 + uv 0.13.6（与镜像内 uv 版本一致）
+  # ---------------------------------------------------------------------------
+  backend:
+    name: Backend tests (Python 3.14)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.14
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install uv 0.13.6
+        run: python -m pip install --disable-pip-version-check "uv==0.13.6"
+
+      - name: Install backend dependencies (frozen)
+        working-directory: backend
+        run: uv sync --frozen
+
+      - name: Run backend tests
+        working-directory: backend
+        run: uv run --frozen pytest
+
+  # ---------------------------------------------------------------------------
+  # 前端检查：Node 24 + npm ci + vue-tsc + vite build
+  # ---------------------------------------------------------------------------
+  frontend:
+    name: Frontend checks (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node 24
+        uses: actions/setup-node@v4
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install frontend dependencies
+        run: npm ci
+
+      - name: Type check
+        run: npm run type-check
+
+      - name: Build frontend
+        run: npm run build
+
+  # ---------------------------------------------------------------------------
+  # 镜像构建并推送 GHCR：仅非 PR 且 dev/main/v*/workflow_dispatch
+  # ---------------------------------------------------------------------------
+  image:
+    name: Build and push image (GHCR)
+    needs:
+      - backend
+      - frontend
+    if: github.event_name != 'pull_request' && (github.ref == 'refs/heads/dev' || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch')
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      image: ${{ steps.prep.outputs.image }}
+      version: ${{ steps.prep.outputs.version }}
+      sha_tag: ${{ steps.prep.outputs.sha_tag }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Read version from backend/pyproject.toml and prepare image names
+        id: prep
+        shell: bash
+        run: |
+          version="$(sed -n 's/^version = "\([^"]*\)"/\1/p' backend/pyproject.toml | head -n 1)"
+          if [ -z "$version" ]; then
+            echo "无法从 backend/pyproject.toml 读取版本号" >&2
+            exit 1
+          fi
+          image="ghcr.io/${GITHUB_REPOSITORY,,}"
+          sha_tag="sha-${GITHUB_SHA}"
+          {
+            echo "version=${version}"
+            echo "image=${image}"
+            echo "sha_tag=${sha_tag}"
+          } >> "$GITHUB_OUTPUT"
+          echo "version=${version} image=${image} sha_tag=${sha_tag}"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract image metadata (tags and labels)
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ steps.prep.outputs.image }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=tag
+            type=sha,format=short,prefix=sha-
+            type=raw,value=sha-${{ github.sha }}
+            type=raw,value=${{ steps.prep.outputs.version }}
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
+      # GHCR 新包默认私有。尽量用本次运行的 GITHUB_TOKEN 把包设为 public，方便服务器匿名
+      # docker pull；若 GitHub 拒绝（令牌不是用户令牌或包权限不足），仅输出 warning，不阻断
+      # 工作流——smoke job 仍会用 GITHUB_TOKEN 拉取验证，服务器端可 docker login ghcr.io 或
+      # 在 GitHub 仓库 Packages 页面手动把包设为 public（见 deploy/README.md 2.2 节）。
+      - name: Try to make GHCR package public (best effort)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          pkg="${GITHUB_REPOSITORY#*/}"
+          for endpoint in \
+            "user/packages/container/${pkg}" \
+            "user/packages/container/${pkg}/visibility"; do
+            if gh api --method PATCH \
+              -H "Accept: application/vnd.github+json" \
+              -H "X-GitHub-Api-Version: 2022-11-28" \
+              "${endpoint}" -f visibility=public >/tmp/gh-pkg.out 2>/tmp/gh-pkg.err; then
+              echo "GHCR package ${pkg} visibility set to public"
+              exit 0
+            fi
+          done
+          echo "::warning::Could not set GHCR package ${pkg} to public with GITHUB_TOKEN; set it manually in repository Packages settings or use docker login ghcr.io for pulls."
+          cat /tmp/gh-pkg.err >&2 || true
+
+  # ---------------------------------------------------------------------------
+  # PR 仅构建镜像（不登录、不推送）：提前发现 Dockerfile / 前端类型 / 后端安装问题
+  # ---------------------------------------------------------------------------
+  image-pr:
+    name: Build image (PR, no push)
+    needs:
+      - backend
+      - frontend
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Build image (no push)
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile
+          platforms: linux/amd64
+          push: false
+          cache-from: type=gha
+
+  # ---------------------------------------------------------------------------
+  # 镜像冒烟：用 GITHUB_TOKEN 拉取刚推送的 sha 与版本标签，运行容器并检查 /healthz
+  # ---------------------------------------------------------------------------
+  smoke:
+    name: Smoke test pulled image (/healthz)
+    needs: image
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      packages: read
+    env:
+      IMAGE: ${{ needs.image.outputs.image }}
+      VERSION_TAG: ${{ needs.image.outputs.version }}
+      SHA_TAG: ${{ needs.image.outputs.sha_tag }}
+    steps:
+      - name: Log in to GHCR
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Pull pushed image by version and sha tags
+        run: |
+          echo "Pulling ${IMAGE}:${VERSION_TAG} and ${IMAGE}:${SHA_TAG}"
+          docker pull "$IMAGE:$VERSION_TAG"
+          docker pull "$IMAGE:$SHA_TAG"
+
+      # 镜像以 UID 10001 运行且 /data 权限为 700；named volume 默认属主是 root，
+      # 因此先用一次性 root 容器把卷内 /data 交给 10001:10001，再以非 root 启动应用。
+      - name: Prepare /data volume for UID 10001
+        run: |
+          docker volume create gw-smoke-data
+          docker run --rm --user 0:0 --entrypoint /bin/sh \
+            -v gw-smoke-data:/data "$IMAGE:$SHA_TAG" \
+            -c 'chown 10001:10001 /data && chmod 700 /data'
+
+      - name: Run container with read-only rootfs and tmpfs /tmp
+        run: |
+          docker run -d --name gw-smoke \
+            --read-only --tmpfs /tmp \
+            --user 10001:10001 \
+            --security-opt no-new-privileges:true \
+            -p 18000:8000 \
+            -v gw-smoke-data:/data \
+            -e APP_HOST=0.0.0.0 \
+            -e APP_PORT=8000 \
+            -e APP_TZ=Asia/Shanghai \
+            -e TZ=Asia/Shanghai \
+            "$IMAGE:$SHA_TAG"
+
+      - name: Wait for /healthz
+        run: |
+          for i in $(seq 1 90); do
+            if ! docker ps --format '{{.Names}}' | grep -qx gw-smoke; then
+              echo "容器在就绪前退出（第 ${i} 次检查）" >&2
+              docker logs gw-smoke || true
+              exit 1
+            fi
+            body="$(curl -fsS http://127.0.0.1:18000/healthz 2>/dev/null || true)"
+            if printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
+              echo "健康检查通过（第 ${i} 次检查）：${body}"
+              exit 0
+            fi
+            sleep 2
+          done
+          echo "等待 /healthz 超时（约 180 秒）" >&2
+          docker logs gw-smoke || true
+          exit 1
+
+      - name: Clean up smoke container and volume
+        if: always()
+        run: |
+          docker rm -f gw-smoke 2>/dev/null || true
+          docker volume rm gw-smoke-data 2>/dev/null || true

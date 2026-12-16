@@ -1,0 +1,457 @@
+"""LLM 审核：成功/高风险/无变更、校验重试、缓存、预算、截断、重试与失败标记。"""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+
+import httpx
+import pytest
+
+from app.core.timeutil import utcnow
+from app.db.models import Audit, Job, LlmCall, Release, Setting
+from app.services import jobs as jobs_service
+from conftest import auth_headers, create_repo, login, seed_release
+
+
+def _result(
+    *,
+    items: list[dict] | None = None,
+    risk: dict | None = None,
+    confidence: str = "high",
+    no_changes: bool = False,
+    notes: str = "",
+) -> dict:
+    return {
+        "no_user_visible_changes": no_changes,
+        "confidence": confidence,
+        "risk": risk or {"breaking": False, "security": False, "major": False},
+        "items": items if items is not None else [{"category": "功能", "text_zh": "新增了实用功能"}],
+        "notes": notes,
+    }
+
+
+def _ok_response(result: dict, *, prompt=120, completion=30) -> httpx.Response:
+    return httpx.Response(
+        200,
+        json={
+            "model": "mock-model",
+            "choices": [{"message": {"role": "assistant", "content": json.dumps(result, ensure_ascii=False)}}],
+            "usage": {
+                "prompt_tokens": prompt,
+                "completion_tokens": completion,
+                "total_tokens": prompt + completion,
+            },
+        },
+    )
+
+
+class LlmMock:
+    def __init__(self, responses=None, default=None, request_assert=None):
+        self.calls: list[dict] = []
+        self.requests: list[httpx.Request] = []
+        self.responses = list(responses or [])
+        self.default = default
+        self.request_assert = request_assert
+
+    def handler(self, request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        self.calls.append(body)
+        self.requests.append(request)
+        if self.request_assert is not None:
+            self.request_assert(request, body)
+        if self.responses:
+            item = self.responses.pop(0)
+        else:
+            item = self.default
+        if callable(item):
+            return item(request, body)
+        if isinstance(item, httpx.Response):
+            return item
+        return _ok_response(item if isinstance(item, dict) else _result())
+
+
+def _setup(client, settings, *, raw_body="release notes body", version="v1.0.0", audit_status=None, final_md=None):
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    vid = seed_release(
+        client,
+        repo["id"],
+        version,
+        raw_body=raw_body,
+        audit_status=audit_status,
+        final_md=final_md,
+        published_at="2026-12-15T10:00:00Z",
+    )
+    response = client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "llm_base_url": "https://llm.test/v1",
+            "llm_model": "mock-model",
+            "llm_api_key": "sk-llm-uvdfo-8812",
+            "llm_temperature": 0.2,
+            "llm_max_output_tokens": 2048,
+            "llm_retries": 1,
+            # 本文件只测试审核任务，关闭 scheduler 自动抓取，避免访问真实 GitHub
+            "scheduler_enabled": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    return headers, repo["id"], vid
+
+
+def _enqueue_and_tick(client, release_id, *, trigger="manual"):
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        job, _ = jobs_service.enqueue_audit(db, release_id, trigger)
+        job_id = job.id
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    return job_id
+
+
+def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
+    mock = LlmMock()
+
+    def request_assert(request: httpx.Request, body: dict) -> None:
+        assert str(request.url) == "https://llm.test/v1/chat/completions"
+        assert request.headers["authorization"] == "Bearer sk-llm-uvdfo-8812"
+        assert body["model"] == "mock-model"
+        assert body["temperature"] == 0.2
+        assert body["max_tokens"] == 2048
+        assert body["messages"][0]["role"] == "system"
+        assert "不可信" in body["messages"][0]["content"]
+        assert body["messages"][1]["role"] == "user"
+        user = body["messages"][1]["content"]
+        assert "acme/app" in user
+        assert "v1.0.0" in user
+        assert "<<<RELEASE_NOTES_BEGIN>>>" in user
+        assert "release notes body" in user
+        assert "<<<RELEASE_NOTES_END>>>" in user
+
+    mock.request_assert = request_assert
+    mock.default = _result(items=[{"category": "功能", "text_zh": "新增组件功能"}, {"category": "修复", "text_zh": "修复登录问题"}])
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    job_id = _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 1
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        assert audit.prompt_version == "audit_v1"
+        assert audit.model == "mock-model"
+        assert audit.confidence == "high"
+        assert audit.high_risk is False
+        assert audit.tokens_in == 120 and audit.tokens_out == 30
+        assert audit.error is None
+        draft_json = json.loads(audit.draft_json)
+        assert draft_json["items"][0]["text_zh"] == "新增组件功能"
+        assert audit.draft_md == (
+            "## v1.0.0 · 2026-12-15\n\n"
+            "- **功能**：新增组件功能\n"
+            "- **修复**：修复登录问题\n\n"
+            "发布页：https://github.com/acme/app/releases/tag/v1.0.0\n"
+        )
+        job = db.get(Job, job_id)
+        assert job.status == "done"
+        assert job.attempts == 1
+        assert job.leased_until is None
+        calls = db.query(LlmCall).all()
+        assert len(calls) == 1
+        assert calls[0].purpose == "audit"
+        assert calls[0].release_id == vid
+        assert calls[0].prompt_version == "audit_v1"
+        assert calls[0].status == "success"
+        assert calls[0].prompt_tokens == 120
+        assert calls[0].completion_tokens == 30
+        assert calls[0].cost_usd == 0.0
+    detail = client.get(f"/api/versions/{vid}").json()
+    assert detail["audit"]["draft_md"].startswith("## v1.0.0 · 2026-12-15")
+    assert detail["audit"]["draft_json"]["items"][0]["category"] == "功能"
+
+
+def test_audit_high_risk_and_no_visible_changes(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            _result(
+                risk={"breaking": True, "security": True, "major": False},
+                items=[{"category": "安全", "text_zh": "修复严重安全问题"}],
+            ),
+            _result(no_changes=True, items=[]),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, v1 = _setup(client, settings, raw_body="body one", version="v1.0.0")
+    v2 = seed_release(client, rid, "v2.0.0", raw_body="body two", published_at="2026-12-16T10:00:00Z")
+    _enqueue_and_tick(client, v1)
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == v1).first()
+        assert audit.high_risk is True
+        flags = json.loads(audit.risk_flags_json)
+        assert flags == {"breaking": True, "security": True, "major": False}
+        assert "- **安全**：修复严重安全问题" in audit.draft_md
+    # 第二个版本：无用户可见变更
+    _enqueue_and_tick(client, v2)
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == v2).first()
+        assert audit.high_risk is False
+        assert "无明显用户可见变更" in audit.draft_md
+        assert "发布页：https://github.com/acme/app/releases/tag/v2.0.0" in audit.draft_md
+    # 复核队列中高风险标记
+    reviews = client.get("/api/reviews").json()
+    high = next(item for item in reviews["items"] if item["release_id"] == v1)
+    assert high["audit"]["high_risk"] is True
+    assert high["audit"]["risk_flags"]["breaking"] is True
+    # 单条 approve 允许人工确认高风险
+    approved = client.post(f"/api/versions/{v1}/approve", headers=headers)
+    assert approved.status_code == 200
+    assert approved.json()["audit"]["status"] == "approved"
+
+
+def test_audit_validation_retry_then_success(app_factory) -> None:
+    invalid = {"no_user_visible_changes": False, "confidence": "high", "risk": {}, "items": [{"category": "未知分类", "text_zh": "x"}], "notes": ""}
+    mock = LlmMock(
+        responses=[
+            _ok_response(invalid, prompt=100, completion=10),
+            _ok_response(_result(), prompt=150, completion=20),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    second = mock.calls[1]["messages"]
+    assert second[-2]["role"] == "assistant"
+    assert second[-1]["role"] == "user"
+    assert "校验" in second[-1]["content"]
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        assert audit.tokens_in == 250
+        assert audit.tokens_out == 30
+        assert audit.error is None
+        calls = db.query(LlmCall).order_by(LlmCall.id).all()
+        assert [c.status for c in calls] == ["success", "success"]
+        assert [c.prompt_tokens for c in calls] == [100, 150]
+
+
+def test_audit_validation_fails_twice_marks_failed(app_factory) -> None:
+    bad = httpx.Response(200, json={"choices": [{"message": {"content": "这不是 JSON"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    mock = LlmMock(responses=[bad, bad])
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    job_id = _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2  # 校验重试一次后放弃，不再走任务级重试（永久失败）
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.error and "校验失败" in audit.error
+        assert audit.draft_md is None
+        job = db.get(Job, job_id)
+        assert job.status == "failed"
+        assert job.attempts == 1
+        assert job.last_error
+        calls = db.query(LlmCall).all()
+        assert len(calls) == 2
+        assert all(c.status == "success" for c in calls)
+    # failed 进入复核队列
+    reviews = client.get("/api/reviews", params={"status": "failed"}).json()
+    assert reviews["total"] == 1
+    assert reviews["items"][0]["error"]
+
+
+def test_audit_upstream_retry_within_call(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            httpx.Response(500, text="temporary"),
+            _ok_response(_result(), prompt=10, completion=5),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        calls = db.query(LlmCall).order_by(LlmCall.id).all()
+        assert [c.status for c in calls] == ["error", "success"]
+        assert calls[0].error and "500" in calls[0].error
+
+
+def test_audit_job_retry_then_fail(app_factory) -> None:
+    mock = LlmMock(default=httpx.Response(500, text="always down"))
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put("/api/settings", headers=headers, json={"llm_retries": 0, "job_max_attempts": 2})
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        job, _ = jobs_service.enqueue_audit(db, vid, "manual")
+        job_id = job.id
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.attempts == 1
+        assert job.available_at > utcnow()
+        assert "500" in job.last_error
+        # 首次上游失败前 audit 行已随 llm_calls 记录提交，保持 draft 且无错误
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit is not None and audit.status == "draft" and audit.error is None
+    # 让重试立即可用，第二次失败后达到 max_attempts → failed
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        job.available_at = utcnow() - timedelta(seconds=1)
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "failed"
+        assert job.attempts == 2
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.error and "500" in audit.error
+
+
+def test_audit_cache_hit(app_factory) -> None:
+    mock = LlmMock(default=_result(items=[{"category": "功能", "text_zh": "缓存命中测试"}]), )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, v1 = _setup(client, settings, raw_body="same body content", version="v1.0.0")
+    client.put("/api/settings", headers=headers, json={"llm_concurrency": 1})
+    v2 = seed_release(client, rid, "v1.1.0", raw_body="same body content", published_at="2026-12-16T10:00:00Z")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        jobs_service.enqueue_audit(db, v1, "manual")
+        jobs_service.enqueue_audit(db, v2, "manual")
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    assert len(mock.calls) == 1
+    with runtime.session() as db:
+        calls = db.query(LlmCall).order_by(LlmCall.id).all()
+        assert [c.status for c in calls] == ["success", "cached"]
+        assert calls[1].prompt_tokens == 0 and calls[1].completion_tokens == 0
+        assert calls[1].cost_usd == 0.0
+        a1 = db.query(Audit).filter(Audit.release_id == v1).first()
+        a2 = db.query(Audit).filter(Audit.release_id == v2).first()
+        assert a1.status == "draft" and a2.status == "draft"
+        assert a1.tokens_in == 120 and a2.tokens_in == 0
+        assert a1.tokens_out == 30 and a2.tokens_out == 0
+        assert a2.draft_md and "缓存命中测试" in a2.draft_md
+        assert a2.model == "mock-model"
+    # 修改 body 后缓存失效
+    v3 = seed_release(client, rid, "v1.2.0", raw_body="different body content", published_at="2026-12-17T10:00:00Z")
+    _enqueue_and_tick(client, v3)
+    assert len(mock.calls) == 2
+
+
+def test_audit_budget_exhausted_marks_failed(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put("/api/settings", headers=headers, json={"llm_daily_token_budget": 500})
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        db.add(
+            LlmCall(
+                ts=utcnow(),
+                purpose="audit",
+                release_id=None,
+                model="mock-model",
+                prompt_version=None,
+                prompt_tokens=400,
+                completion_tokens=200,
+                cost_usd=0.0,
+                duration_ms=1,
+                status="success",
+                error=None,
+            )
+        )
+        db.flush()
+    job_id = _enqueue_and_tick(client, vid)
+    assert mock.calls == []
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.error and "预算" in audit.error
+        job = db.get(Job, job_id)
+        assert job.status == "failed"
+
+
+def test_audit_truncates_long_body(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(
+        client,
+        settings,
+        raw_body="BEGIN-MARKER-" + ("x" * 2000) + "-END-MARKER",
+    )
+    client.put("/api/settings", headers=headers, json={"llm_max_input_chars": 1000})
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 1
+    user_prompt = mock.calls[0]["messages"][1]["content"]
+    assert "BEGIN-MARKER-" in user_prompt
+    assert "END-MARKER" not in user_prompt
+    assert "原文过长已截断" in user_prompt
+    # 原始 raw_body 不被裁剪
+    detail = client.get(f"/api/versions/{vid}").json()
+    assert "END-MARKER" in detail["raw_body"]
+
+
+def test_audit_cost_and_pricing(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            _ok_response(_result(), prompt=200, completion=50),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={"llm_price_input_per_million": 2.0, "llm_price_output_per_million": 4.0},
+    )
+    _enqueue_and_tick(client, vid)
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        expected = (200 / 1_000_000) * 2.0 + (50 / 1_000_000) * 4.0
+        assert audit.cost_usd == pytest.approx(expected, rel=1e-9)
+        call = db.query(LlmCall).first()
+        assert call.cost_usd == pytest.approx(expected, rel=1e-9)
+
+
+def test_audit_invalid_private_base_url_marks_failed(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    runtime = client.app.state.runtime
+    # 绕过设置校验直接写入私网地址（模拟旧数据/手工修改 DB）
+    with runtime.session() as db:
+        row = db.get(Setting, "llm_base_url")
+        row.value_json = json.dumps("http://127.0.0.1:9999/v1")
+        db.flush()
+    job_id = _enqueue_and_tick(client, vid)
+    assert mock.calls == []
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.error
+        job = db.get(Job, job_id)
+        assert job.status == "failed"
+
+
+def test_audit_reexisting_audit_reset_on_success(app_factory) -> None:
+    mock = LlmMock(default=_result(items=[{"category": "修复", "text_zh": "重新生成结果"}]))
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings, audit_status="approved", final_md="旧最终文本")
+    response = client.post(f"/api/versions/{vid}/reaudit", headers=headers)
+    assert response.status_code == 200
+    assert response.json()["enqueued"] is True
+    client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        assert audit.final_md is None
+        assert audit.reviewed_at is None
+        assert "- **修复**：重新生成结果" in audit.draft_md

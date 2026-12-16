@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.1.1**（dev-dev 分支，本地开发步进）
+当前版本：**0.1.2**（dev-dev 分支，本地开发步进）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -88,6 +88,26 @@
 ## 版本变更记录
 
 ### 0.1.x（当前开发线）
+
+- **0.1.2**（dev-dev）：**完整实现服务：后端 API、抓取调度、LLM 审核、Naive UI 前端与 GitHub CI/CD**。
+
+  · 后端：Python 3.14 + FastAPI + SQLAlchemy 2 + SQLite WAL/FTS5；管理员密码自动生成/环境变量覆盖
+    + TOTP；会话 Cookie、CSRF、elevate、登录限速；AES-GCM 密钥库；设置表与全部运行参数
+    （仓库默认检查 60 分钟，逐仓库覆盖、抖动、并发、租约、重试）；GitHub OAuth 弹窗授权
+    （HMAC state 绑会话、token 加密存储、scope 可配）；GitHub REST releases/tags +
+    Atom / git ls-remote / CHANGELOG 回退；DB jobs 调度器；OpenAI 兼容 chat completions 审核
+    （提示词版本、JSON 校验重试、缓存、token 预算/费用、高风险标记）；复核与批量操作；
+    changelog / 日报；FTS5 搜索；旧数据 import-legacy 与 export；完整 REST API、SPA 静态托管、
+    /healthz 与运维 CLI；
+  · 前端：Vue 3 + Naive UI 完整应用（登录、总览、仓库、版本原文/草稿/定稿对照审核、待审队列、
+    日报、搜索、运行记录、设置页、审计日志、GitHub OAuth 弹窗与回跳）；CSRF/401/elevate 自动重试；
+    Markdown 消毒并禁用远程图片；
+  · 部署/CI：删除 OpenResty、证书与旧 app.Dockerfile；根多阶段 Dockerfile（Node 24 + Python 3.14）；
+    Compose 仅拉取 GHCR 镜像；GitHub Actions 测试、构建推送 GHCR、推送后拉取镜像做 /healthz 冒烟；
+    受限网络拉取代理 `http://192.168.4.5:7897` 的部署说明；env.example 更新；
+  · 测试：后端 pytest 153 passed（认证/设置/OAuth/抓取/调度/LLM/复核/报告/搜索/静态/CLI/旧数据导入等）；
+    前端 type-check 与 build 通过；真实 HTTP 登录/静态托管、真实 GitHub API+git 抓取与浏览器 E2E 冒烟通过；
+  · 版本 0.1.2。
 
 - **0.1.1**（dev-dev）：**按用户 8 项修订更新设计文档、API 契约与 Python 3.14 基线**。
 

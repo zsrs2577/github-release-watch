@@ -1,288 +1,551 @@
 # GitHub Release Watch · 部署说明（deploy/）
 
-本目录是部署配置骨架，不包含应用业务代码：
+本项目是一个**标准 HTTP 服务**：应用自身同时提供 `/api/*`、`/healthz` 与前端静态文件（SPA），
+容器内监听 `8000`。**HTTPS、域名与反向代理由外部独立进程负责**，本项目不提供相关配置
+（不含 OpenResty、证书或 TLS 终止配置），只负责发布 app 的 HTTP 端口。
+
+镜像**只由 GitHub Actions 构建并推送到 GHCR**；本地与服务器通过 `docker compose pull` /
+`docker pull` 拉取远端镜像，**不在本地或服务器执行 `docker build` / `docker compose build`**。
 
 | 文件 | 作用 |
 |---|---|
-| `app.Dockerfile` | 后端镜像：python:3.12-slim + uv 锁定依赖（`uv sync --frozen --no-dev`），非 root UID 10001，`/healthz` 健康检查，uvicorn 单 worker |
-| `docker-compose.yml` | `app`（仅内部 8000，不发布端口）+ `openresty`（发布 80/443，静态托管前端并反代后端） |
-| `openresty/default.conf` | TLS、80→443 跳转、登录/API 限速、SPA `try_files`、`/api/`、`/api/auth/login`、`/healthz` 反代、安全头与 CSP |
-| `env.example` | 环境变量模板（不含真实密钥）；复制为 `deploy/.env` 后填写 |
-| `certs/.gitkeep` | 占位目录，TLS 证书放到 `deploy/certs/` |
+| [`docker-compose.yml`](docker-compose.yml) | 仅含 `app` 服务；从 GHCR 拉取远端镜像，不含 `build` |
+| [`env.example`](env.example) | 引导环境变量模板；复制为 `deploy/.env` 后按需填写（`.env` 本身可选） |
+| [`../Dockerfile`](../Dockerfile) | 应用镜像：Node 24 构建前端、Python 3.14 + uv 0.13.6 安装后端、非 root UID 10001 运行 |
+| [`../.github/workflows/ci.yml`](../.github/workflows/ci.yml) | GitHub Actions：后端 pytest、前端 type-check/build、构建并推送 GHCR、镜像 `/healthz` 冒烟 |
+| [`../.dockerignore`](../.dockerignore) | 根构建上下文忽略规则（排除 data/、deploy/、.env、docs 等） |
 
-> **当前阶段说明**：项目处于初始化阶段。后端目前只有 `/healthz` 骨架，登录、会话、TOTP 初始化与 CLI（`totp show|reset`、`password-hash`、`migrate`、`import-legacy`、`export`）**尚未实现**；前端为骨架。本文档描述目标部署流程，涉及尚未实现功能的地方已标注。**在 CLI 实现前，首次登录与 TOTP 查看暂不可用。**
-
-以下命令默认在**仓库根目录**执行（`docker compose -f deploy/docker-compose.yml ...`）；如已 `cd deploy`，可省略 `-f deploy/docker-compose.yml`。
+以下命令默认在**仓库根目录**执行（`docker compose -f deploy/docker-compose.yml ...`）；
+如果已 `cd deploy`，可省略 `-f deploy/docker-compose.yml`。
 
 ## 架构与路径
 
-```
-Browser ──HTTPS 443──> openresty ──/api/*、/healthz──> app:8000（仅 Docker 内网）
-                         └─ 静态资源：frontend/dist → /usr/share/nginx/html
-app（uvicorn 单 worker，UID 10001，只读根文件系统，/data 持久卷）
-  └─ 出站：github.com、LLM API（Docker bridge 网络 NAT，未设 internal）
+```text
+浏览器 ──HTTP──> app 容器 :8000（应用同时提供 /api/*、/healthz 与前端 SPA）
+                  │
+                  ├─ /data（持久卷）：SQLite、TOTP 密钥、主密钥文件、初始密码文件、日志、导出
+                  ├─ /tmp（tmpfs）
+                  └─ 出站：GitHub API / git ls-remote / LLM API（代理在设置页配置）
+可选：外部独立进程负责 HTTPS/域名/反向代理，转发到 app 发布的 HTTP 端口（不在本项目内）
 ```
 
 Compose 中路径均相对 `deploy/` 解析：
 
 | 宿主机（仓库内） | 容器内 | 说明 |
 |---|---|---|
-| `../data`（仓库根 `data/`） | `/data` | SQLite（WAL）、`totp_secret`、导出文件；唯一持久数据卷 |
-| `./certs/fullchain.pem`、`./certs/privkey.pem` | `/etc/nginx/certs/`（ro） | TLS 证书与私钥 |
-| `./openresty/` | `/etc/nginx/conf.d/`（ro） | OpenResty 站点配置 |
-| `../frontend/dist` | `/usr/share/nginx/html`（ro） | 前端构建产物 |
-| `../backend` | 构建上下文 | 镜像构建上下文（`backend/.dockerignore` 排除 `.venv/`、`tests/`、缓存、`.env`） |
+| `../data`（仓库根 `data/`） | `/data` | 唯一持久数据卷（SQLite WAL、TOTP 密钥、主密钥文件、日志等） |
+| 宿主机 `${APP_PORT:-8000}` | 容器 `8000` | 应用发布的 HTTP 端口 |
+| `deploy/.env`（可选） | 环境变量 | 引导变量；同时用于 Compose 的 `${VAR}` 替换 |
 
-`app` 只 `expose` 8000，不发布端口；公网只暴露 `openresty` 的 80/443。`app` 仍需出站访问 GitHub 与 LLM API，因此网络未设为 `internal: true`。
+`app` 以 UID/GID `10001:10001` 运行，根文件系统只读（`read_only: true`），只允许写 `/data` 卷
+与 `/tmp` tmpfs。镜像内前端构建产物位于 `/app/static`（`FRONTEND_DIST=/app/static`）。
 
 ## 1. 前置条件
 
-- Docker Engine 23+ 与 Docker Compose v2（镜像构建使用 BuildKit 的 cache mount）。
-- 域名已解析到服务器；防火墙/安全组放行 80、443（80 用于跳转，ACME HTTP-01 也需要 80）。
-- 服务器能访问 PyPI（构建时安装锁定依赖）和容器镜像仓库（`python:3.12-slim`、`ghcr.io/astral-sh/uv:0.13.6`、`openresty/openresty:1.27-alpine`）。
-- app 能出站访问 GitHub / LLM API；若服务器必须经代理出站，见「待确认事项」。
-- 准备管理员密码（或 Argon2 哈希）与 `openssl`。
+- **镜像已由 GitHub Actions 构建并推送**：向 `dev`、`main` 推送或推送 `v*` 标签后，
+  [`ci.yml`](../.github/workflows/ci.yml) 会测试、构建并推送到 GHCR；也可在 Actions 页面手动
+  `workflow_dispatch` 触发（PR 只构建镜像、不推送）。镜像地址：
+  `ghcr.io/zsrs2577/github-release-watch`。
+- **Docker Engine 23+ 与 Docker Compose v2.24+**：本仓库 Compose 使用 `env_file` 的长语法
+  `required: false` 让 `deploy/.env` 成为可选项，需要 Compose v2.24 及以上；
+  用 `docker compose version` 确认。旧版 Compose 无法解析该字段，请先升级。
+- **本机/服务器能访问 GHCR**（或能按第 4 节配置代理、预拉镜像）。镜像包若为私有，
+  需要先登录 GHCR。
+- **app 能出站访问 GitHub 与 LLM API**；需要代理时在登录后的设置页配置 `github_proxy` /
+  `llm_proxy`（见第 5.4 节）。
+- 宿主机准备 `data/` 目录（第 3 节）和可选的 `deploy/.env`。
+- 对外访问端口可用：默认宿主机 `8000`（可用 `APP_PORT` 修改）；若对外暴露到公网，
+  HTTPS/域名/反向代理由外部独立进程负责。
 
-## 2. 构建前端
+## 2. 确认/拉取镜像（GHCR）
 
-前端构建产物不随仓库分发（`frontend/dist/` 在 `.gitignore` 中），需在部署机本地构建：
+### 2.1 镜像标签规则
+
+镜像标签由 `.github/workflows/ci.yml` 自动生成，版本号读取自 `backend/pyproject.toml`：
+
+| 触发 | 推送的镜像标签 |
+|---|---|
+| push `dev` | `dev`、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>` |
+| push `main` | `main`、`latest`、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>` |
+| push 标签 `vX.Y.Z` | `vX.Y.Z`、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>` |
+| `workflow_dispatch` | 当前分支名（或 tag 名）、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>`；在 `main` 上额外有 `latest` |
+
+- `<版本号>` 形如 `0.1.1`；`sha-<短 SHA>` 为 7 位，`sha-<完整 SHA>` 为 40 位。
+- `dev`、`main`、`latest` 是**移动标签**；生产部署建议固定为**版本标签**（`vX.Y.Z` 或 `X.Y.Z`）
+  或**完整 sha 标签**（`sha-<40 位 SHA>`），以便回滚与复现。
+- `deploy/docker-compose.yml` 默认使用 `ghcr.io/zsrs2577/github-release-watch:${IMAGE_TAG:-dev}`；
+  用 `IMAGE_TAG` 选择标签。仓库 fork 后请同步修改 compose 中的镜像名。
+
+### 2.2 GHCR 访问权限
+
+- 若 GHCR 包为 **public**：无需登录，直接 `docker pull` / `docker compose pull`。
+- 若 GHCR 包为 **private**：需要先登录（PAT 需具备 `read:packages`）：
+
+  ```bash
+  # 用户名填 GitHub 用户名；PAT 用 classic token 勾选 read:packages，
+  # 或 fine-grained token 授予 Packages: Read。不要使用账号密码。
+  echo "<YOUR_GHCR_PAT>" | docker login ghcr.io -u <github-username> --password-stdin
+  # 用完后可退出登录（凭据保存在 ~/.docker/config.json）
+  docker logout ghcr.io
+  ```
+
+- GitHub Actions 流程内使用内置 `GITHUB_TOKEN` 登录 GHCR，不需要配置任何 GitHub Secrets；
+  首次推送后可在 GitHub 仓库的 Packages 页面设置包的可见性（public/private）与访问权限。
+- 登录凭据只保存在运行 Docker 命令的用户下；不要把 PAT 写入 `deploy/.env`、脚本或仓库。
+
+### 2.3 拉取并启动
 
 ```bash
-cd frontend
-npm ci
-npm run build
+# 仓库根目录；先备份（见第 6.3 节），再指定标签拉取
+export IMAGE_TAG=v0.1.1          # 也可写入 deploy/.env 的 IMAGE_TAG=...
+docker compose -f deploy/docker-compose.yml pull
+docker compose -f deploy/docker-compose.yml up -d
 ```
 
-产物应包含 `frontend/dist/index.html` 与 `frontend/dist/assets/`。当前前端使用 npm（有 `package-lock.json`）；如改用其他包管理器，请相应替换命令。
+也可以把 `IMAGE_TAG` 写入 `deploy/.env`，之后直接执行 `up -d`。查看状态：
 
-## 3. 准备宿主机目录与权限
+```bash
+docker compose -f deploy/docker-compose.yml ps
+docker inspect --format '{{.State.Health.Status}}' release-watch-app   # 应为 healthy
+curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 APP_PORT 请替换
+# 期望：{"status":"ok","version":"..."}（version 字段以实际实现为准）
+```
+
+- compose 文件**没有 `build` 字段**；`docker compose up -d` 只使用远端镜像。
+  不要执行 `docker compose build`、`docker compose up --build` 或 `docker build`。
+- 只发布 app 的 HTTP 端口（`${APP_PORT:-8000}:8000`）；没有其他服务或端口。
+- 停止并保留数据：`docker compose -f deploy/docker-compose.yml down`（`data/` 与 `.env` 保留）。
+
+### 2.4 本地直接验证镜像（不使用 Compose）
+
+```bash
+# 宿主机 data/ 需属于 10001:10001 且权限 700（见第 3 节）
+docker run --rm \
+  --name release-watch-local \
+  --read-only --tmpfs /tmp \
+  --user 10001:10001 \
+  --security-opt no-new-privileges:true \
+  -v "$PWD/data:/data" \
+  -p 8000:8000 \
+  -e APP_HOST=0.0.0.0 -e APP_PORT=8000 \
+  -e APP_DATA_DIR=/data -e FRONTEND_DIST=/app/static \
+  -e TZ=Asia/Shanghai -e APP_TZ=Asia/Shanghai \
+  ghcr.io/zsrs2577/github-release-watch:v0.1.1
+
+# 另一个终端
+curl -fsS http://127.0.0.1:8000/healthz
+docker inspect --format '{{.State.Health.Status}}' release-watch-local
+```
+
+镜像内已定义 `HEALTHCHECK`（Python 标准库访问 `http://127.0.0.1:8000/healthz`，要求 HTTP 200
+且 `status == "ok"`）；等待约 30 秒后容器状态应变为 `healthy`。`/app` 只读，日志写入
+`/data/logs`，`HOME=/tmp`。
+
+## 3. 准备宿主机数据目录与 deploy/.env
+
+### 3.1 数据目录权限（必须）
 
 ```bash
 # 仓库根目录
-sudo mkdir -p data
+mkdir -p data
 sudo chown -R 10001:10001 data
 sudo chmod 700 data
-install -d -m 755 deploy/certs
 ```
 
-- `data/` 必须属于 UID/GID **10001**：app 以 `10001:10001` 运行且根文件系统只读，容器内无法修复宿主机目录权限；权限不对会导致 SQLite / TOTP 密钥写入失败。
-- TOTP 密钥文件 `data/totp_secret` 由后端首次启动生成（设计权限 0600），无需手工创建。
-- 将证书放入 `deploy/certs/`（见下节）；证书文件已被根 `.gitignore` 忽略。
+- 容器以 `10001:10001` 运行且根文件系统只读，**无法**修复宿主机目录属主；`data/` 属主不是
+  10001 时，首次启动会因无法写 SQLite、TOTP 密钥、主密钥、初始密码文件或日志而失败。
+- 权限保持 `700`（只有属主可读写）；`data/` 中已有文件也要一并 `chown -R`，例如旧版备份恢复后。
+- 镜像内 `/data` 也预设为 `10001:10001`、权限 `700`；挂载宿主机目录后会以宿主机权限为准。
 
-## 4. 域名与 TLS 证书
+### 3.2 deploy/.env（可选）
 
-1. 修改 `deploy/openresty/default.conf` 中**两处** `server_name monitor.example.com;`（80 与 443 的 server 块）为实际域名。当前 `monitor.example.com` 是占位符。
-2. 准备证书并放到：
-   - `deploy/certs/fullchain.pem`（含中间链的完整证书）
-   - `deploy/certs/privkey.pem`（私钥；建议 `chmod 600`，OpenResty master 以 root 读取）
-3. 如文件名不同，同步修改 `default.conf` 中 `ssl_certificate` / `ssl_certificate_key`。
+`deploy/.env` 是**可选的**：不创建时全部使用默认值（端口 8000、时区 `Asia/Shanghai`、镜像标签
+`dev`），首次启动由应用在 `/data` 自动生成管理员密码、TOTP 密钥与主密钥文件。
 
-**证书方式待用户确认**（见「待确认事项」）。可选：
-
-- **acme.sh / certbot（DNS-01）**：不依赖 80 端口，推荐；续期后的 reload 命令可用
-  `docker compose -f deploy/docker-compose.yml exec openresty nginx -s reload`。
-- **ACME HTTP-01**：需要 80 端口可公网访问。当前 80 的 server 仅做 301 跳转，**尚未添加** challenge location；如选这种方式，需要在该 server 增加 `/.well-known/acme-challenge/` 的静态 location 并挂载 webroot（或改用 standalone 模式时临时停 openresty）。
-- **云厂商托管证书 / 已有证书**：直接下载/复制为上述两个文件；续期后同样 reload OpenResty。
-
-注意：当前 `limit_req` 按 `$binary_remote_addr` 限速，默认**不信任任何前置代理**。如果在 OpenResty 前还有 CDN、云 WAF 或负载均衡，需要配置 `set_real_ip_from` / `real_ip_header`，否则所有请求会被算作代理 IP，登录限速可能误伤或失效。
-
-## 5. 配置环境变量（deploy/.env）
+需要自定义（固定镜像标签、修改端口、指定 `APP_MASTER_KEY`、自定义管理员密码等）时：
 
 ```bash
-cd deploy
-cp env.example .env
-chmod 600 .env
-openssl rand -base64 32     # 输出填入 APP_MASTER_KEY
+cp deploy/env.example deploy/.env
+chmod 600 deploy/.env
+# 编辑 deploy/.env；不要把真实密钥提交到 Git（根 .gitignore 已忽略 deploy/.env）
 ```
 
-编辑 `deploy/.env`：
+- 变量含义与默认值见 [`env.example`](env.example)；完整引导变量清单在设计文档
+  [`docs/PROJECT_INIT.md`](../docs/PROJECT_INIT.md) 第 6.4 节。
+- `deploy/.env` 同时承担两个角色：
+  1. Compose 从 `deploy/` 加载 `.env` 做 `${IMAGE_TAG}`、`${APP_PORT}`、`${APP_TZ}` 变量替换；
+  2. 通过 `env_file` 注入 app 容器。
+  修改 `.env` 后要执行 `docker compose -f deploy/docker-compose.yml up -d` 重建容器才生效
+  （仅 `restart` 不会重新注入环境变量）。
+- **`APP_PORT` 的含义**：在 Compose 中它只是**宿主机发布端口**（`ports: "${APP_PORT:-8000}:8000"`）；
+  容器内应用端口由 compose 固定为 `8000`，与镜像 `HEALTHCHECK` 和端口映射目标一致。
+  修改 `APP_PORT=9000` 后访问 `http://<host>:9000/`。
+- **`$` 值必须用单引号包裹**：例如 `APP_PASSWORD_HASH='$argon2id$v=19$...'`。未加引号时
+  Compose 会把 `$argon2id` 等当成变量替换为空，破坏哈希并打印
+  `The "argon2id" variable is not set` 警告。
+- `APP_TZ` 会同时设置容器 `TZ` 与后端 `APP_TZ`；`APP_HOST` 保持 `0.0.0.0`。
+- 不要提交 `deploy/.env`；`.gitignore` 也已忽略 `release-watch-backup-*.tar.gz` 备份归档。
 
-- **管理员密码（二选一，只填一个，另一个留空）**：
-  - 推荐 `APP_PASSWORD_HASH`：Argon2 哈希，`docker inspect` / 容器环境变量中不出现明文。
-    生成（`app/cli` 实现后）：`cd backend && uv run python -m app.cli password-hash`，或构建镜像后：
-    `docker compose -f deploy/docker-compose.yml run --rm app python -m app.cli password-hash`。
-    把输出用**单引号**包裹写入：`APP_PASSWORD_HASH='$argon2id$...'`。
-  - 临时/应急可用 `APP_PASSWORD`（明文）：注意其会出现在 `docker inspect` 与容器环境中，请仅在 CLI 实现前临时使用，并确保 `.env` 权限 600。
-  - **当前 `app/cli.py` 与 `password-hash` 尚未实现**，首次启动若要用明文，请先临时设置 `APP_PASSWORD`；待 CLI 落地后改为哈希并重新 `up -d`（后端会因密码指纹变化撤销全部会话）。
-- **`APP_MASTER_KEY`（必填）**：base64 编码的 32 字节随机数，用于 AES-GCM 加密存储 LLM API key 等。丢失后已加密字段无法解密，只能重新录入；请不要与数据备份放在一起，单独加密备份。
-- 其余默认值：`APP_SESSION_DAYS=30`、`APP_SESSION_MAX_DAYS=90`、`APP_ELEVATE_MINUTES=5`、`APP_TZ=Asia/Shanghai`、`APP_TOTP_FILE=/data/totp_secret`，一般无需修改。`APP_TZ` 会由 compose 同时设置容器的 `TZ`。
-- **含 `$` 的值必须用单引号包裹**（尤其 `APP_PASSWORD_HASH` 与含 `$` 的密码）：Compose 会对 `.env` 做 `${VAR}` 变量替换，未加引号的 `$argon2id$...` 会被破坏并打印 `The "argon2id" variable is not set` 警告。详见 `env.example` 顶部说明。
-- `deploy/.env` 同时承担两个角色：Compose 的自动变量替换来源（`TZ: ${APP_TZ:-Asia/Shanghai}` 等）和 app 容器的 `env_file`。修改 `.env` 后执行 `docker compose -f deploy/docker-compose.yml up -d` 使 app 容器重建生效。
-- 不要提交 `deploy/.env`（根 `.gitignore` 已忽略）。
+## 4. 受限网络与 Docker 代理
 
-## 6. 启动
+镜像拉取受限（无法直连 GHCR）时，使用代理 `http://192.168.4.5:7897`。注意区分两类网络：
+
+- **CI runner（GitHub 托管）**：直接访问 GHCR/PyPI/npm，**不使用**该内网代理，也无需任何 Secrets。
+- **本机/服务器上的 Docker 守护进程**：`docker pull` / `docker compose pull` 由守护进程发起，
+  必须给 **dockerd** 配置代理，或使用预拉 + `docker load`。
+
+### 4.1 系统 Docker 守护进程（systemd drop-in，需要 sudo）
 
 ```bash
-# 仓库根目录
-docker compose -f deploy/docker-compose.yml up -d --build
+sudo mkdir -p /etc/systemd/system/docker.service.d
+sudo tee /etc/systemd/system/docker.service.d/http-proxy.conf >/dev/null <<'EOF'
+[Service]
+Environment="HTTP_PROXY=http://192.168.4.5:7897"
+Environment="HTTPS_PROXY=http://192.168.4.5:7897"
+Environment="NO_PROXY=localhost,127.0.0.1,::1"
+EOF
+sudo systemctl daemon-reload
+sudo systemctl restart docker
+docker info | grep -i proxy    # 应显示 HTTP Proxy / HTTPS Proxy
 ```
 
-- 首次会构建 `github-release-watch-app:local`（`uv sync --frozen --no-dev` 安装锁定依赖，不安装 dev 依赖）并拉取 `openresty/openresty:1.27-alpine`。
-- 只发布 OpenResty 的 80/443；app 不发布端口。
-- OpenResty 通过 `depends_on: condition: service_healthy` 等待 app 健康检查通过（app 的 `HEALTHCHECK` 定义在镜像内，探测 `http://127.0.0.1:8000/healthz`）。
-- 查看状态：`docker compose -f deploy/docker-compose.yml ps`（app 应为 `healthy`）。
-- 停止并保留数据：`docker compose -f deploy/docker-compose.yml down`（`data/` 与 `.env` 不会被删除）。
+- `systemctl restart docker` 会重启守护进程并短暂中断容器（配置了 `restart: unless-stopped`
+  的容器会重新拉起），请安排在维护窗口执行。
+- 若已有 `/etc/systemd/system/docker.service.d/` 下的配置文件，合并 `Environment=` 行而不是覆盖。
+- 该 drop-in 配置的是 **dockerd 拉取/推送镜像**使用的代理；容器内应用访问 GitHub / LLM 的代理
+  不由此生效，请在应用设置页配置 `github_proxy` / `llm_proxy`（见第 5.4 节）。
 
-## 7. 首次启动与 TOTP（CLI 尚未实现）
+### 4.2 Rootless Docker
 
-设计流程：后端首次启动时在 `/data/totp_secret` 生成随机 TOTP 密钥（0600），日志只提示「TOTP 已初始化，请运行 CLI 查看」，**不打印密钥**；在宿主机执行 CLI 查看/重置：
+Rootless 模式使用用户级 systemd：
+
+```bash
+mkdir -p ~/.config/systemd/user/docker.service.d
+cat > ~/.config/systemd/user/docker.service.d/http-proxy.conf <<'EOF'
+[Service]
+Environment="HTTP_PROXY=http://192.168.4.5:7897"
+Environment="HTTPS_PROXY=http://192.168.4.5:7897"
+Environment="NO_PROXY=localhost,127.0.0.1,::1"
+EOF
+systemctl --user daemon-reload
+systemctl --user restart docker
+systemctl --user show docker --property=Environment | grep -i proxy
+```
+
+若服务名不是 `docker`，用 `systemctl --user list-units | grep -i docker` 确认实际单元名。
+
+### 4.3 关于 HTTP_PROXY/HTTPS_PROXY 与预拉镜像
+
+- 在 shell 中 `export HTTP_PROXY=...` **不会**改变已经运行的 Docker 守护进程的拉取行为；
+  它只对 curl、git、npm 等识别代理的客户端有效。拉取镜像请使用 4.1 / 4.2 的守护进程配置。
+- 若无法修改守护进程配置，可在能直连 GHCR 的机器上预拉后导出，再传到目标机导入：
+
+  ```bash
+  # 可访问 GHCR 的机器
+  docker pull ghcr.io/zsrs2577/github-release-watch:v0.1.1
+  docker save ghcr.io/zsrs2577/github-release-watch:v0.1.1 | gzip > gw-image-v0.1.1.tar.gz
+
+  # 目标机器（文件传到后执行）
+  gunzip -c gw-image-v0.1.1.tar.gz | docker load
+  docker image ls ghcr.io/zsrs2577/github-release-watch
+  ```
+
+  导入后按第 2.3 节 `up -d` 即可（本地已有镜像时不会重新拉取；若 Compose 仍尝试联网，
+  可在 `up -d` 加 `--pull never`）。若环境提供可代理 GHCR 的 registry mirror，也可按该
+  mirror 的说明配置（Docker 的 `registry-mirrors` 通常只对 Docker Hub 生效，GHCR 等仓库
+  往往需要在 containerd/registry 的 `hosts.toml` 或代理中显式配置；不确定时优先用上面的
+  守护进程代理或 `docker load` 方案）。
+- 校验代理可用性（在宿主机上）：
+
+  ```bash
+  curl -x http://192.168.4.5:7897 -sSI https://ghcr.io/v2/ | head -n 3
+  ```
+
+## 5. 首次启动与登录
+
+### 5.1 首次启动自动生成的内容
+
+在 `/data` 下（按实际实现逐步生成）：
+
+- SQLite 数据库（WAL）；
+- TOTP 密钥文件 `/data/totp_secret`（0600）；
+- 未通过 `APP_MASTER_KEY` 提供主密钥时的 `/data/master.key`（0600）；
+- 未通过 `APP_PASSWORD` / `APP_PASSWORD_HASH` 指定管理员密码时的初始密码明文文件
+  `/data/admin_password`（0600）；
+- 日志目录 `/data/logs/`。
+
+若你在 `deploy/.env` 中提供了 `APP_PASSWORD` 或 `APP_PASSWORD_HASH`，则使用你提供的密码，
+不会生成初始密码文件（或不再使用该文件）。
+
+### 5.2 获取自动生成的初始管理员密码
+
+推荐用 CLI 查看（不把明文写入日志/聊天）：
+
+```bash
+# 容器运行中
+docker exec release-watch-app python -m app.cli password show
+```
+
+也可以直接读取文件（文件权限 0600，属主 10001；宿主机上需 `sudo`）：
+
+```bash
+docker exec release-watch-app cat /data/admin_password
+sudo cat data/admin_password
+```
+
+把密码存入密码管理器后，可以删除该明文文件；数据库只保存 Argon2 哈希，不会因此丢失登录能力。
+不要将密码或文件内容粘贴到 Issue、聊天工具或日志中。
+
+若要在启动前自定义密码（可写进 `deploy/.env`）：
+
+- 推荐 `APP_PASSWORD_HASH`（Argon2 哈希）：在仓库根目录生成哈希并单引号写入 `.env`：
+
+  ```bash
+  cd backend && uv run python -m app.cli password hash   # 本地有 uv 环境时；别名 password-hash 也可用
+  # 或使用镜像（需已拉取镜像与可用的 /data）：
+  docker compose -f deploy/docker-compose.yml run --rm app python -m app.cli password hash
+  ```
+
+  写入示例：`APP_PASSWORD_HASH='$argon2id$v=19$...'`。
+- 临时可用 `APP_PASSWORD`（明文，长度不足 12 位会拒绝启动）；明文会出现在 `docker inspect`
+  与容器环境中，不推荐长期使用。
+- 修改管理员密码/哈希后应用会撤销全部现有会话，需要重新登录。
+
+### 5.3 获取 TOTP 密钥并登录
 
 ```bash
 docker exec -it release-watch-app python -m app.cli totp show
+```
+
+命令标准输出两行：第 1 行为 Base32 密钥，第 2 行为 `otpauth://totp/...` URI；把密钥或 URI 添加到
+认证器（如 Bitwarden）。TOTP 为强制第二因素（本版本不提供关闭选项）；
+`totp reset` 会重置密钥并撤销全部会话：
+
+```bash
 docker exec -it release-watch-app python -m app.cli totp reset
 ```
 
-将 `totp show` 输出的密钥录入 TOTP 应用（如 Bitwarden）。密钥本身不是一次性的，每 30 秒变化的 6 位验证码才是一次性的；TOTP 重置会撤销所有会话。
+随后在浏览器打开 `http://<宿主机>:8000/`（默认端口；改过 `APP_PORT` 则用对应端口；也可使用
+外部独立反代提供的 HTTPS 地址），
+使用管理员密码 + TOTP 登录。
 
-**当前限制（必须知悉）**：
+### 5.4 登录后的设置页配置
 
-- 后端处于初始化骨架阶段，只有 `/healthz`；`app/cli.py` 尚未创建，`totp show|reset`、`password-hash`、`migrate`、`import-legacy`、`export` 子命令**均未实现**。
-- 在当前阶段启动容器，不会生成 `data/totp_secret`，登录页面/接口也尚不存在；需等后端阶段 0 实现后再执行首次登录与 TOTP 初始化。
-- 待后端生成 `data/totp_secret` 且 CLI 尚未落地时，如确需取码，可由宿主机管理员临时读取该文件（`sudo cat data/totp_secret`）；该文件含 TOTP 密钥，**不得**写入日志、聊天记录、工单或提交历史，CLI 可用后应改用 `totp show`。
+首次登录后，在设置页完成：
 
-## 8. 健康检查与冒烟测试
+- **LLM**：填写 OpenAI 兼容的 base URL（如 `https://api.openai.com/v1`）、API key、模型名；
+  仅支持 chat completions 协议，API key 加密存储。需要代理时填写 `llm_proxy`
+  （如 `http://192.168.4.5:7897`）。
+- **GitHub OAuth App**：在 GitHub 创建 OAuth App，把 Authorization callback URL 填为
+  `<public_base_url>/api/github/oauth/callback`；在设置页填写 Client ID / Client Secret 并连接授权。
+  默认 scope `read:user`；需要私有仓库时改为包含 `repo` 后重新连接。
+- **`public_base_url`**：对外访问地址（协议 + 域名，如 `https://monitor.example.com`），用于 OAuth
+  回调地址与 Secure Cookie 判断。若由外部独立进程提供 HTTPS，请确保其传递
+  `X-Forwarded-Proto` / `X-Forwarded-Host` 等头，并在设置页开启 `trust_proxy_headers`；
+  仅本机/内网 HTTP 访问时可留空。
+- **代理**：`github_proxy`（GitHub API / Atom / `git ls-remote`）与 `llm_proxy`（LLM 请求），
+  受限网络下填 `http://192.168.4.5:7897`。这些是设置页敏感项，不走环境变量。
+- **调度**：仓库默认检查间隔 60 分钟，可按仓库覆盖；其余并发、审核、认证参数可在设置页调整，
+  保存后实时生效。
+- 首次可设置 `APP_PUBLIC_BASE_URL`（见 `env.example`）作为 `public_base_url` 的初始值；
+  设置页保存后以数据库中的设置为准。
 
-```bash
-# 公网健康检查（返回 {"status":"ok"}）
-curl -fsS https://monitor.example.com/healthz
+## 6. 升级、回滚与备份恢复
 
-# 容器健康状态（应输出 healthy）
-docker inspect --format '{{.State.Health.Status}}' release-watch-app
+### 6.1 升级
 
-# HTTP 应 301 跳转到 HTTPS
-curl -sI http://monitor.example.com | head -n 3
+1. 先备份（第 6.3 节），尤其是升级前。
+2. 拉取并启动新标签（数据库迁移通常在后端启动时自动执行；也可先手动执行
+   `docker exec release-watch-app python -m app.cli migrate`，以实际实现为准）：
 
-# 证书信息与有效期
-openssl s_client -connect monitor.example.com:443 -servername monitor.example.com </dev/null 2>/dev/null \
-  | openssl x509 -noout -subject -issuer -dates
-```
+   ```bash
+   # 修改 deploy/.env 的 IMAGE_TAG，或在命令行覆盖
+   export IMAGE_TAG=v0.2.0
+   docker compose -f deploy/docker-compose.yml pull
+   docker compose -f deploy/docker-compose.yml up -d
+   ```
 
-- `/healthz` 由 OpenResty 反代到 `app:8000`，不限速、不记访问日志。
-- 登录实现后做冒烟测试：HTTPS 打开站点 → 密码 + TOTP 登录 → 刷新页面会话保持 → 退出登录。
-- 也可做容器内探活：`docker compose -f deploy/docker-compose.yml exec app /opt/venv/bin/python -c "import urllib.request; print(urllib.request.urlopen('http://127.0.0.1:8000/healthz').read().decode())"`。
+3. 等待容器 `healthy`，执行 `/healthz` 检查，并登录验证页面与数据。
+4. 如需清理旧镜像可执行 `docker image prune`；注意保留可能需要回滚的旧标签镜像。
 
-## 9. 日常运维
+- 镜像依赖由 `backend/uv.lock` 锁定（`uv sync --frozen --no-dev`），前端在镜像构建阶段用
+  `npm ci` 构建；不要在服务器上重新构建前端或后端。
 
-### 日志
+### 6.2 回滚
 
-```bash
-docker compose -f deploy/docker-compose.yml logs -f app
-docker compose -f deploy/docker-compose.yml logs -f openresty
-```
+- 把 `IMAGE_TAG` 改回旧版本/旧 sha 标签，执行 `docker compose -f deploy/docker-compose.yml pull`
+  与 `up -d`。
+- 数据库迁移是向前的；如果新版本已经修改了数据库结构，旧镜像可能无法读取新库。**升级前备份**
+  并在需要回滚时先恢复对应备份（下节），不要只切换镜像而忽略数据库状态。
+- 恢复后确认 `/healthz`、登录、仓库与版本数据正常。
 
-- 两个服务都使用 `json-file` 日志驱动并限制 `max-size=10m`、`max-file=3`，避免日志无限增长。
-- 日志中不应出现密钥、密码、TOTP 密钥；如发现请按安全事件处理并轮换相关凭据。
+### 6.3 备份与恢复
 
-### 重启与配置变更
+**需要备份的内容**（全部含敏感信息，必须加密保存、限制访问）：
 
-```bash
-# 修改 .env 后（up -d 会重建 app 使环境变量生效）
-docker compose -f deploy/docker-compose.yml up -d
+- `data/`：SQLite 数据库（含 WAL 文件）、`totp_secret`、自动生成的 `master.key`、
+  初始密码文件 `admin_password`（若仍存在）、日志与导出文件；
+- `deploy/.env`（若存在）：可能含 `APP_MASTER_KEY`、`APP_PASSWORD` / `APP_PASSWORD_HASH`、
+  `IMAGE_TAG` 等；
+- **主密钥**：若由 `APP_MASTER_KEY` 提供，它在 `deploy/.env` 中；若留空自动生成，则在
+  `data/master.key` 中。主密钥必须与数据库一起/配套保存；丢失后已加密的 LLM API key、
+  GitHub OAuth 凭据等无法解密，只能重新录入。
 
-# 重启单个服务
-docker compose -f deploy/docker-compose.yml restart app
-docker compose -f deploy/docker-compose.yml restart openresty
-
-# 修改 openresty/default.conf 后：先校验再热加载
-docker compose -f deploy/docker-compose.yml exec openresty nginx -t
-docker compose -f deploy/docker-compose.yml exec openresty nginx -s reload
-```
-
-- OpenResty 使用 Docker 内置 DNS（`127.0.0.11`，`valid=10s`）动态解析 `app`；**app 容器重建换 IP 后通常无需手动 reload OpenResty**，最多约 10 秒生效。
-- 修改 `server_name`、证书路径或限速配置后需要 reload/recreate OpenResty 才生效。
-
-### 升级
-
-1. 先备份（见下节）。
-2. 更新代码/版本；如前端有改动，重新执行 `cd frontend && npm ci && npm run build`。
-3. 重新构建并启动：`docker compose -f deploy/docker-compose.yml up -d --build`。
-4. 数据库迁移（设计命令，**CLI 尚未实现**）：
-   `docker compose -f deploy/docker-compose.yml run --rm app python -m app.cli migrate`。
-   后端实现迁移 CLI 后，升级步骤以它为准；升级前务必备份。
-5. 健康检查 + 登录冒烟测试（见第 8 节）。
-6. 清理旧镜像（可选）：`docker image prune`（注意不要误删正在使用的镜像）。
-
-- 后端依赖由 `backend/uv.lock` 锁定；升级依赖后需重新 `uv lock` 并提交，Dockerfile 使用 `uv sync --frozen --no-dev`，不会在构建时擅自解析新版本。
-- Dockerfile 固定 `ghcr.io/astral-sh/uv:0.13.6`，OpenResty 固定 `openresty/openresty:1.27-alpine`；升级前请查看对应版本的变更与兼容性（尤其是 `uv.lock` 格式）。
-
-### 备份
-
-需要备份的内容：
-
-- `data/`：SQLite 数据库（WAL）、`data/totp_secret`、导出文件等；
-- `deploy/.env`：含 `APP_MASTER_KEY` 与管理员密码/哈希；
-- 备份**包含全部敏感信息**，必须加密保存、限制访问，并至少做一次恢复演练。证书可重签，可单独备份。
-
-推荐的一致性备份（停 app 后复制，保证 SQLite WAL 一致）：
+推荐的一致性备份（先停止 app，保证 SQLite WAL 一致）：
 
 ```bash
+# 仓库根目录
 docker compose -f deploy/docker-compose.yml stop app
-sudo tar -czf "release-watch-backup-$(date +%F-%H%M).tar.gz" data deploy/.env
+backup="release-watch-backup-$(date +%F-%H%M).tar.gz"
+if [ -f deploy/.env ]; then
+  sudo tar -czf "$backup" data deploy/.env
+else
+  sudo tar -czf "$backup" data
+fi
 docker compose -f deploy/docker-compose.yml start app
+ls -l "$backup"   # 该文件名已被 .gitignore 忽略；建议移到加密存储介质，不要留在仓库内
 ```
 
-- 若不能停 app，可使用 SQLite 在线备份：`sqlite3 data/<db>.db ".backup '/path/to/backup.db'"`（数据库文件名以后端实现为准）。
-- 恢复：停止 app → 将备份解包回 `data/`（属主恢复为 `10001:10001`，权限 700）与 `deploy/.env`（权限 600）→ 启动 → 健康检查与登录验证。`APP_MASTER_KEY` 必须与备份匹配，否则已加密的 LLM key 等无法解密。
-- 恢复演练时建议在不影响正式环境的目录/主机进行。
+- 归档包含密钥与密码明文/哈希，必须加密保存；如另行单独保存主密钥，注意与备份分开存放。
+- 不能停机时，可对 `data/` 下的 SQLite 主库使用在线备份（如 `sqlite3 <db> ".backup ..."`），
+  并同时备份 `totp_secret`、`master.key` 等文件；数据库文件名以后端实现为准。
+- 建议至少做一次恢复演练。
 
-## 10. 安全说明
+**恢复**：
 
-- **app 容器**：不发布端口（仅 `expose`），只经 Compose 内网被 OpenResty 访问；`user: "10001:10001"`；`read_only: true` + `tmpfs: ["/tmp"]`；`security_opt: ["no-new-privileges:true"]`。除 `/data` 与 `/tmp` 外不可写。
-- **镜像**：不包含任何密钥/构建参数；业务变量只在运行时通过 `env_file` 注入。镜像内安装 `git`（供后端 `git ls-remote`）、`ca-certificates`、`tzdata`，不安装 dev 依赖。
-- **OpenResty**：TLS 1.2/1.3、HSTS、CSP、`X-Frame-Options: DENY`、`X-Content-Type-Options: nosniff`、`Referrer-Policy`、`Permissions-Policy`；只反代 `/api/` 与 `/healthz`；FastAPI 文档（`/docs`、`/redoc`、`/openapi.json`）由后端在生产关闭；`server_tokens off`。
-- **限速**：登录 `5r/m`（`burst=3`），API `30r/s`（`burst=60`），超限返回 429；后端另有登录限速与 TOTP 防重放。
-- **CSP**：`img-src 'self' data:`，不加载 release 正文中的远程图片；Markdown 渲染的 XSS 消毒由前端 DOMPurify 与后端输出策略共同保证。
-- **代理信任**：app 的 uvicorn 启用 `--proxy-headers` 且 `--forwarded-allow-ips '*'`，信任 Compose 内网 OpenResty 传入的 `X-Forwarded-For` / `X-Forwarded-Proto`。这是基于 app 未发布端口、仅在内部网络可达的前提；**不要把 app 端口发布到公网**，也不要让不受信任的容器加入 `rw-net`。若改变网络拓扑，请收紧该信任范围。
-- **宿主机**：`deploy/.env` 权限 600 且不入库；`deploy/certs/privkey.pem` 限制为 root 可读；`data/` 属主 10001、权限 700。避免用 `docker inspect`、`docker compose config` 的输出排查问题并粘贴到公共渠道（这些输出含环境变量值）。
-- **明文密码**：优先 `APP_PASSWORD_HASH`，避免 `docker inspect` 暴露明文密码；必要时才临时使用 `APP_PASSWORD`。
+```bash
+# 仓库根目录；先停容器
+docker compose -f deploy/docker-compose.yml down
 
-## 11. 待用户确认事项
+# 将归档中的 data/（以及 deploy/.env，如有）恢复回仓库根目录（先保留当前现场）
+# sudo tar -xzf release-watch-backup-YYYY-MM-DD-HHMM.tar.gz
 
-1. **域名与证书方式**：使用哪个域名（替换 `monitor.example.com`）；证书采用 acme.sh（DNS-01 推荐 / HTTP-01）、云厂商证书还是已有证书，以及自动续期与 reload 方式。若用 HTTP-01，需要确认是否在 80 端口增加 challenge location 或挂载 webroot。
-2. **密码来源**：使用 `APP_PASSWORD_HASH`（推荐）还是 `APP_PASSWORD`（明文）；影响 `password-hash` CLI 可用前的首次启动方式。
-3. **网络拓扑**：80/443 是否直接暴露公网，或前面有 CDN / 云 WAF / 负载均衡？若有，需要配置 `set_real_ip_from` 与真实 IP 头，限速才能按真实客户端生效；是否只开 443、80 仅用于 ACME。
-4. **出站代理**：服务器访问 GitHub / LLM API 是否需要代理？当前 compose 未注入 `HTTP(S)_PROXY` 等代理环境变量，出站为直连；代理配置按设计由后端设置页承担（阶段 1）。
-5. **CLI 与迁移**：`totp show|reset`、`password-hash`、`migrate`、`import-legacy`、`export` 尚未实现；首次上线/升级时这些步骤的具体命令以后端实现为准。
-6. **数据库文件名与备份自动化**：当前设计未固定数据库文件名；备份脚本与定时任务待后端与用户确认后补充。
-7. **OpenResty 加固**：当前 OpenResty 容器未启用 `read_only`（避免官方镜像写日志/PID 等路径问题）；如需进一步加固（只读根文件系统 + tmpfs、非 root worker 等）需按镜像行为单独验证。
-8. **日志与审计留存**：当前 json-file 10MB × 3 轮转；如需集中日志、长期审计或告警再调整。
-9. **前端包管理器**：当前固定 npm（有 `package-lock.json`）；如改用 pnpm/yarn 请同步更新构建命令。
-10. **站点名称与证书 `server_name`**：如需同时支持多个域名或 IP 访问，需要补充 `server_name` 与证书 SAN。
+sudo chown -R 10001:10001 data
+sudo chmod 700 data
+chmod 600 deploy/.env 2>/dev/null || true
 
-## 12. 故障排查
+docker compose -f deploy/docker-compose.yml up -d
+```
+
+恢复后执行 `/healthz` 与登录验证；确认 `APP_MASTER_KEY` / `data/master.key` 与备份匹配，
+否则敏感字段无法解密。外部反代与域名配置属于外部环境，不在本备份范围内。
+
+## 7. 日志、健康检查与故障排查
+
+### 7.1 日志与健康
+
+```bash
+# 应用日志（Docker 捕获 stdout/stderr）
+docker compose -f deploy/docker-compose.yml logs -f --tail=200 app
+# 应用自己写入的轮转日志（位于持久卷内）
+sudo ls -l data/logs
+# 健康状态与健康检查
+docker inspect --format '{{.State.Health.Status}}' release-watch-app
+curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 APP_PORT 请替换
+```
+
+- 镜像健康检查探测 `http://127.0.0.1:8000/healthz`（HTTP 200 且 `"status":"ok"`），
+  间隔 30s、启动宽限 30s、重试 3 次；compose 不重复定义 healthcheck。
+- 日志驱动为 `json-file`，限制 `max-size=10m`、`max-file=3`；日志中不应出现密钥、密码、
+  TOTP 密钥。如发现请按安全事件处理并轮换相关凭据。`APP_LOG_LEVEL` 可调日志级别。
+
+### 7.2 故障排查
 
 | 现象 | 处理 |
 |---|---|
-| `env file .../.env not found` 或 `docker compose config` 失败 | 尚未创建 `deploy/.env`：`cp deploy/env.example deploy/.env` 并填写；`docker compose config` 也要求 `.env` 存在 |
-| `nginx: [emerg] cannot load certificate ...` | 确认 `deploy/certs/fullchain.pem` 与 `privkey.pem` 存在、路径与 `default.conf` 一致、私钥可读；改完后 `nginx -t` / 重启 OpenResty |
-| 访问返回 502 Bad Gateway | app 未就绪或崩溃：查看 `docker compose -f deploy/docker-compose.yml logs app` 与 `docker inspect --format '{{.State.Health.Status}}' release-watch-app`；app 重建后最多约 10 秒由 DNS 重新解析 |
-| `PermissionError` / `unable to open database file`（`/data`） | 宿主机 `data/` 属主不是 10001：`sudo chown -R 10001:10001 data && sudo chmod 700 data` 后重启 app |
-| 登录请求返回 429 | 触发登录限速（`5r/m`，`burst=3`）：等待后重试；重启 OpenResty 会清空共享内存中的限速计数。若前面有代理，按第 4 节配置真实 IP |
-| 页面 404 / 空白 | 确认已构建前端且 `frontend/dist/index.html` 存在；compose 将 `../frontend/dist` 只读挂载到 `/usr/share/nginx/html` |
-| 构建时 `uv sync` 失败 | 确认服务器可访问 PyPI，且 `backend/uv.lock` 与 `backend/pyproject.toml` 一致（不要在 Dockerfile 中解除 `--frozen`）；`uv.lock` requires-python 为 3.12 |
-| `docker compose config` 警告 `The "argon2id" variable is not set` 且哈希被截断 | `.env` 中 `APP_PASSWORD_HASH` 未用单引号包裹：改为 `APP_PASSWORD_HASH='$argon2id$...'` |
-| 修改 `APP_TZ` 后容器 `TZ` 未变 | 确认修改的是 `deploy/.env` 并执行 `up -d`（仅 `restart` 不会重新注入新环境变量）；Compose 从 compose 文件所在目录读取 `.env` |
-| `docker compose up` 后 app 长时间 `health: starting`、OpenResty 不启动 | 健康检查 `interval=30s`、`start-period=30s`，耐心等待并查看 app 日志；若一直不健康，检查 app 是否因缺少必填环境变量（密码/主密钥）拒绝启动 |
-| site 使用了 IP 或非 `monitor.example.com` 的 Host | 修改 `default.conf` 两处 `server_name`，必要时增加 `default_server`；HTTP 跳转使用 `$host` |
+| `docker compose` 报 `env_file` 的 `required` 字段错误 | Compose 版本低于 v2.24：升级 Docker Compose；本 compose 依赖可选的 `env_file` 长语法 |
+| `pull access denied` / `unauthorized` / `denied: requested access to the resource is denied` | 包为私有或未登录/无权限：按第 2.2 节 `docker login ghcr.io`（PAT 需 `read:packages`），或把包设为 public；确认镜像名与标签存在 |
+| 拉取超时、`TLS handshake timeout`、`dial tcp` 失败 | 网络受限：按第 4 节为 Docker 守护进程配置代理 `http://192.168.4.5:7897`，用 `docker info \| grep -i proxy` 验证；或预拉后 `docker load` |
+| `proxyconnect tcp ...` 或代理连接失败 | 代理地址不可达：在宿主机 `curl -x http://192.168.4.5:7897 -sSI https://ghcr.io/v2/` 验证；检查 drop-in 路径与 `systemctl restart docker` |
+| 容器 `unhealthy` / 反复重启 / 启动失败 | 先看 `docker compose -f deploy/docker-compose.yml logs --tail=200 app`：常见为 `/data` 权限错误、`APP_MASTER_KEY` 格式错误（必须 base64 32 字节）、`APP_PASSWORD` 长度不足 12、端口被占用或环境变量格式错误 |
+| `PermissionError` / `unable to open database file`（`/data` 下） | 宿主机 `data/` 属主不是 10001：`sudo chown -R 10001:10001 data && sudo chmod 700 data` 后 `up -d` |
+| `Bind for 0.0.0.0:8000 failed: port is already allocated` | 宿主机 8000 被占用：在 `deploy/.env` 设置 `APP_PORT=9000` 后 `up -d`（容器内仍为 8000）；注意 shell 中导出的 `APP_PORT` 优先于 `.env` |
+| 修改 `.env` 后容器环境变量没变 | 需要 `docker compose -f deploy/docker-compose.yml up -d` 重建容器；`restart` 不会重新注入环境变量 |
+| `The "argon2id" variable is not set` 警告且 `APP_PASSWORD_HASH` 被截断 | `.env` 中含 `$` 的值未加单引号：改为 `APP_PASSWORD_HASH='$argon2id$...'` |
+| 登录后 OAuth 回调错误 / `redirect_uri` 不匹配 | 检查设置页 `public_base_url` 与 GitHub OAuth App 的回调地址是否为 `<public_base_url>/api/github/oauth/callback`；外部 HTTPS 反代需传递 `X-Forwarded-Proto`/`X-Forwarded-Host` 并开启 `trust_proxy_headers` |
+| 应用无法访问 GitHub / LLM API | 容器内出站受限：在设置页配置 `github_proxy` / `llm_proxy`（`http://192.168.4.5:7897`）；查看 app 日志确认网络/超时错误 |
+| 健康检查长时间 `starting` | 首次启动要初始化数据库/密钥/TOTP，稍等；持续不健康时看 `docker logs` 与 `data/logs`，确认没有因必填配置错误退出 |
+| 升级后功能异常 | 回滚镜像标签或恢复升级前备份（第 6.2/6.3 节），再检查数据库迁移与版本标签 |
 
-## 13. 配置校验（本地）
+> 排查时不要将 `docker compose config`、`docker inspect` 或 `.env` 内容粘贴到公共渠道——其中包含
+> 真实环境变量值。
+
+## 8. CI/CD 说明
+
+- **工作流**：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
+  - 触发：push 到 `dev` / `main`、push 标签 `v*`、`pull_request`、`workflow_dispatch`。
+  - `backend`：`actions/setup-python@v5`（Python 3.14）+ `pip install uv==0.13.6`，在 `backend/`
+    执行 `uv sync --frozen` 与 `uv run --frozen pytest`。
+  - `frontend`：`actions/setup-node@v4`（Node 24，npm 缓存）执行 `npm ci`、`npm run type-check`、
+    `npm run build`。
+  - `image`：非 PR 且 `dev`/`main`/`v*`/`workflow_dispatch` 时运行；需要 `backend` 与 `frontend`
+    通过；用 `docker/setup-buildx-action@v3`、`docker/login-action@v3`（`GITHUB_TOKEN`）、
+    `docker/metadata-action@v5`、`docker/build-push-action@v6`，上下文 `.`、`file: Dockerfile`、
+    `platforms: linux/amd64`、`cache-from/to: type=gha`，推送到
+    `ghcr.io/<owner>/<repo>`（本仓库为 `ghcr.io/zsrs2577/github-release-watch`）。
+  - `image-pr`：PR 时仅构建镜像、不登录、不推送，提前验证 Dockerfile 与前后端构建。
+  - `smoke`：`needs: image`，用 `GITHUB_TOKEN` 登录 GHCR，按**版本标签**与**完整 sha 标签**拉取刚
+    推送的镜像；创建 named volume 并先用一次性 root 容器把卷内 `/data` 交给 `10001:10001`，
+    再以 `--read-only --tmpfs /tmp --user 10001:10001 --security-opt no-new-privileges:true`
+    启动容器，轮询 `http://127.0.0.1:18000/healthz` 直到 HTTP 200 且 `status == "ok"`；
+    失败时打印容器日志，最后清理容器与卷。
+- 权限：工作流默认 `contents: read`；`image` 额外 `packages: write`，`smoke` 额外 `packages: read`；
+  全程只用内置 `GITHUB_TOKEN`，**不需要任何 GitHub Secrets**。
+- 镜像由 Actions 构建并推送 GHCR，**不要在本地/服务器执行 `docker build`**。本地做静态校验即可：
+
+  ```bash
+  docker compose -f deploy/docker-compose.yml config --quiet    # 不需要 deploy/.env
+  docker compose -f deploy/docker-compose.yml config --images   # 确认镜像与标签
+  python3 -c "import yaml; yaml.safe_load(open('.github/workflows/ci.yml'))"
+  ```
+
+- 标签规则见第 2.1 节；版本号来自 `backend/pyproject.toml`（唯一硬编码版本源）。
+- 分支推送规则见 [`VERSION.md`](../VERSION.md)：`dev`/`main` 推送前需用户确认；`dev-dev` 不推送。
+  因此工作流触发前请按项目流程合并与确认。
+- 当前只构建 `linux/amd64`，不包含 `linux/arm64`；ARM 主机需自行扩展工作流（增加 QEMU 与
+  `platforms`），当前不在交付范围。
+
+## 9. 安全说明
+
+- **容器**：非 root（`10001:10001`）、根文件系统只读、`/tmp` tmpfs、`no-new-privileges`；
+  只发布 HTTP 端口。默认发布到宿主机所有网卡；若外部反代与 app 同机，可把 compose 的
+  `ports` 改为 `"127.0.0.1:${APP_PORT:-8000}:8000"` 以仅监听本机（自行修改，当前交付按
+  `${APP_PORT:-8000}:8000` 发布）。
+- **镜像**：不包含任何密钥、密码或 `.env` 文件；业务变量只在运行时通过 `.env`/环境变量注入；依赖按
+  `backend/uv.lock` 与 `frontend/package-lock.json` 锁定，不安装 dev 依赖。
+- **数据**：`data/` 权限 700、属主 10001；`deploy/.env` 权限 600 且不入库；初始密码文件与 TOTP
+  密钥文件（0600）只在 `/data` 内；主密钥不进入镜像与数据库。
+- **外部 HTTPS**：若对外暴露到公网，务必由外部独立进程终止 TLS；应用只监听 HTTP。启用
+  `public_base_url`、`trust_proxy_headers` 与 `cookie_secure` 时确保只有可信反代能访问 app 端口。
+- **凭据**：GHCR PAT 仅授予 `read:packages`；Linux 上建议使用 `docker login` 后及时
+  `docker logout`；不要把密码、TOTP 密钥、哈希或备份归档发到聊天/Issue/日志。
+- **备份**：包含全部敏感数据，必须加密保存并做恢复演练；`release-watch-backup-*.tar.gz` 已在
+  `.gitignore` 中忽略，但仍应移到仓库外保存。
+
+## 10. 配置校验与已知限制
 
 ```bash
-# 需要 deploy/.env 存在（可用临时 .env，验证后删除；不要保留含真实密钥的临时文件）
+# Compose 配置校验（deploy/.env 可选；如需临时 .env 验证，验证后立即删除，不要保留真实密钥）
 docker compose -f deploy/docker-compose.yml config --quiet
+docker compose -f deploy/docker-compose.yml config --images
+docker compose -f deploy/docker-compose.yml config | grep -E 'image:|published:|APP_PORT:'
 
-# 仅校验 YAML 语法
-python3 -c "import yaml; yaml.safe_load(open('deploy/docker-compose.yml'))"
-
-# 修改 OpenResty 配置后（容器运行中）
-docker compose -f deploy/docker-compose.yml exec openresty nginx -t
+# YAML 语法校验
+python3 - <<'PY'
+import yaml
+yaml.safe_load(open('deploy/docker-compose.yml', encoding='utf-8'))
+yaml.safe_load(open('.github/workflows/ci.yml', encoding='utf-8'))
+print('YAML OK')
+PY
 ```
 
-## 14. 已知限制与备注
+已知限制与约定：
 
-- `openresty/default.conf` 中 `proxy_pass $app_upstream$request_uri` 采用变量 + `resolver 127.0.0.11` 动态解析，替代设计文档中的静态 `proxy_pass http://app:8000`，以避免 app 容器重建后 OpenResty 缓存旧 IP；功能等价（路径、查询串与请求头均原样转发）。
-- 反代读超时设为 `150s`（设计参考值为 60s），以覆盖设计中的 LLM 调用 120s 超时场景（如设置页测试 LLM）。
-- `http2 on;` 为 nginx ≥ 1.25.1 的写法（OpenResty 1.27 基于 nginx 1.27.1，支持该写法），替代 `listen 443 ssl http2;`。
-- 登录限速 `5r/m + burst=3` 下，连续第 5 次快速请求起返回 429（前 4 次放行），符合 `limit_req` 的 burst 语义。
-- 健康检查使用 Python 标准库访问 `/healthz`，不依赖 curl；`--forwarded-allow-ips '*'` 仅因 app 不对外发布端口才可接受。
-- 镜像中的 `uv` 与 OpenResty 版本均为固定值；升级前请核对 `uv.lock` 格式与 OpenResty 配置兼容性。
+- 需要 Docker Compose v2.24+（可选 `env_file` 的 `required: false` 字段）；
+- 镜像仅 `linux/amd64`，未构建 `linux/arm64`；
+- `APP_PORT` 在 Compose 中只影响宿主机发布端口，容器内固定监听 `8000`；
+- 本项目只提供标准 HTTP 服务；HTTPS、域名、反向代理与证书由外部独立进程负责，不提供其配置；
+- CLI 已实现：`migrate`、`password show|reset|hash`（别名 `password-hash`）、
+  `totp show|reset`、`import-legacy <dir>`、`export <dir>`；`totp show` 输出 Base32 密钥与 otpauth URI 两行，
+  可用 `python -m app.cli --help` 查看；
+- 不提供本地镜像构建；镜像只由 GitHub Actions 构建并推送 GHCR。

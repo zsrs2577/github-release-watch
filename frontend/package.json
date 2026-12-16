@@ -1,6 +1,6 @@
 {
   "name": "github-release-watch-web",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "private": true,
   "type": "module",
   "engines": {
@@ -14,9 +14,11 @@
     "type-check": "vue-tsc --noEmit"
   },
   "dependencies": {
+    "@vicons/ionicons5": "^0.13.0",
     "dayjs": "^1.11.23",
     "dompurify": "^3.5.1",
     "markdown-it": "^15.1.0",
+    "naive-ui": "^2.45.3",
     "pinia": "^4.1.0",
     "vue": "^3.5.47",
     "vue-router": "^5.7.1"

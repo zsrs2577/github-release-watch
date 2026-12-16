@@ -1,0 +1,64 @@
+# =============================================================================
+# GitHub Release Watch · 根 Dockerfile 构建上下文忽略规则
+# =============================================================================
+# 构建上下文是仓库根目录（见 .github/workflows/ci.yml 的 context: .）。
+# 镜像构建只需要：
+#   backend/pyproject.toml、backend/uv.lock、backend/app/
+#   frontend/package.json、frontend/package-lock.json、frontend/tsconfig.json、
+#   frontend/vite.config.ts、frontend/index.html、frontend/env.d.ts、frontend/src/
+# 文档、部署配置、运行时数据、本地虚拟环境、测试与缓存一律不进入构建上下文，
+# 既减小上下文体积，也避免把 data/ 与 .env 等敏感内容带进构建层。
+# =============================================================================
+
+# ---> 版本控制与仓库元数据
+.git
+.gitignore
+.editorconfig
+.github
+LICENSE
+**/*.md
+# backend/app 下可能包含 LLM 提示词等 .md 资源文件，必须保留进镜像
+!backend/app/**/*.md
+
+# ---> 不需要进入镜像的顶层目录
+docs
+deploy
+data
+temp
+
+# ---> 归档、日志与临时产物
+**/release-watch-backup-*.tar.gz
+**/*.tar.gz
+**/*.log
+
+# ---> Python（backend/ 只需 pyproject.toml、uv.lock、app/）
+**/__pycache__
+**/*.pyc
+**/*.pyo
+**/*.pyd
+**/.venv
+**/venv
+**/.pytest_cache
+**/.mypy_cache
+**/.ruff_cache
+**/.coverage
+**/htmlcov
+**/*.egg-info
+backend/tests
+backend/.dockerignore
+backend/.python-version
+
+# ---> Node / 前端（node_modules 在镜像内重新安装；dist 在镜像内重新构建）
+**/node_modules
+**/dist
+**/.vite
+**/npm-debug.log*
+**/yarn-debug.log*
+**/yarn-error.log*
+**/pnpm-debug.log*
+
+# ---> 环境变量与密钥
+**/.env
+**/.env.*
+**/*.pem
+**/*.key

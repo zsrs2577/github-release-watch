@@ -9,3 +9,8 @@
 - schemas/   Pydantic 白名单 DTO
 - prompts/   版本化的 LLM 提示词
 """
+"""GitHub Release Watch backend package."""
+
+from .version import get_version
+
+__all__ = ["get_version"]
