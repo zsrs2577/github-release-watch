@@ -1,0 +1,90 @@
+# GitHub Release Watch · Docker Compose
+#
+# 用法（在仓库根目录）：
+#   docker compose -f deploy/docker-compose.yml up -d --build
+# 或（在 deploy 目录）：
+#   cd deploy && docker compose up -d --build
+#
+# 变量说明：
+# - Compose 会自动加载本文件所在目录（deploy/）下的 .env，用于本文件中的 ${VAR} 替换；
+# - app 服务通过 env_file: .env 把 .env 的全部变量注入容器（APP_PASSWORD / APP_PASSWORD_HASH、
+#   APP_MASTER_KEY、APP_SESSION_DAYS、APP_SESSION_MAX_DAYS、APP_ELEVATE_MINUTES、APP_TZ、
+#   APP_TOTP_FILE 等，完整列表与说明见 deploy/env.example）；
+# - .env 中若含 $（典型如 APP_PASSWORD_HASH、含 $ 的密码），必须用单引号包裹，
+#   否则 Compose 的变量替换会把 $xxx 当作变量而破坏该值（详见 deploy/env.example）；
+# - 不要在 compose 文件中直接写明文密钥；deploy/.env 不入库（根 .gitignore 已忽略）。
+#
+# 路径均以本文件所在目录 deploy/ 为基准：
+#   ../backend、../deploy/app.Dockerfile、../data、../frontend/dist、./openresty、./certs
+
+name: github-release-watch
+
+services:
+  app:
+    build:
+      context: ../backend
+      dockerfile: ../deploy/app.Dockerfile
+    image: github-release-watch-app:local
+    # 固定容器名，与设计文档中的 `docker exec -it release-watch-app ...` 运维命令一致
+    container_name: release-watch-app
+    # 非 root 运行；需与宿主机 data/ 的属主（10001:10001）一致，见 deploy/README.md
+    user: "10001:10001"
+    # 业务环境变量全部来自 deploy/.env（与 Compose 变量替换共用同一文件）
+    env_file:
+      - .env
+    environment:
+      # 容器时区与后端时区都由 APP_TZ 派生，避免两处不一致；默认 Asia/Shanghai
+      TZ: ${APP_TZ:-Asia/Shanghai}
+      APP_TZ: ${APP_TZ:-Asia/Shanghai}
+      APP_TOTP_FILE: ${APP_TOTP_FILE:-/data/totp_secret}
+    volumes:
+      # 应用数据卷（仓库根目录 data/）：SQLite、TOTP 密钥、导出文件
+      - ../data:/data
+    expose:
+      - "8000"
+    # 不发布 ports：app 仅在 Compose 内部网络可达，由 openresty 反向代理
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    # healthcheck 定义在 app.Dockerfile 中（GET /healthz），此处不重复；
+    # openresty 通过 condition: service_healthy 等待其就绪。
+    networks:
+      - rw-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  openresty:
+    image: openresty/openresty:1.27-alpine
+    container_name: release-watch-openresty
+    depends_on:
+      app:
+        condition: service_healthy
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./openresty:/etc/nginx/conf.d:ro
+      - ./certs:/etc/nginx/certs:ro
+      - ../frontend/dist:/usr/share/nginx/html:ro
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    networks:
+      - rw-net
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+networks:
+  rw-net:
+    driver: bridge
+    # 注意：不设置 internal: true —— app 仍需出站访问 GitHub、LLM API 等；
+    # app 未发布端口，外部只能经 openresty 的 80/443 进入，不能直接访问 app。
