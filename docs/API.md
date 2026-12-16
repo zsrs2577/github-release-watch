@@ -1,0 +1,569 @@
+# GitHub Release Watch · REST API 契约
+
+> 适用于 docs/PROJECT_INIT.md v0.2 的后端与前端实现。
+> 所有 API 在 `/api` 前缀下；`/healthz` 单独定义。
+
+## 1. 通用约定
+
+- 数据交换：JSON（UTF-8）；下载接口返回 `text/markdown; charset=utf-8`。
+- 时间：请求/响应中的时间使用 UTC ISO 8601（如 `2026-12-17T01:30:00Z`）；日期参数 `YYYY-MM-DD` 按设置 `timezone` 解释（默认 `Asia/Shanghai`）。
+- 分页：`?page=1&page_size=20`；`page_size` 默认 20、最大 100；响应 `{"items": [...], "total": 0, "page": 1, "page_size": 20}`。
+- 鉴权：登录后写入 Cookie `rw_session`（`HttpOnly; SameSite=Lax; Path=/`，`Secure` 按设置），除登录、OAuth 回调、`/healthz` 与静态资源外所有接口都需要有效会话；否则 `401 UNAUTHENTICATED`。
+- CSRF：所有 `POST/PUT/PATCH/DELETE` 状态变更接口（登录与 OAuth 回调除外）必须带 `X-CSRF-Token` 头，值来自 `/api/auth/me`、登录或 elevate 响应；缺失/不匹配返回 `403 CSRF_INVALID`。
+- elevate：敏感操作要求当前会话 `elevated_until` 未过期，否则 `403 ELEVATE_REQUIRED`；前端弹出 TOTP 模态，调用 `POST /api/auth/elevate` 后重试原请求。当前敏感设置键清单由 `GET /api/settings` 的 `meta.sensitive_keys` 返回。
+- 错误格式：
+
+```json
+{"error": {"code": "VALIDATION_ERROR", "message": "human readable", "details": []}}
+```
+
+`details` 可选。常用错误码：`UNAUTHENTICATED(401)`、`INVALID_CREDENTIALS(401)`、`RATE_LIMITED(429，带 Retry-After)`、`FORBIDDEN(403)`、`ELEVATE_REQUIRED(403)`、`CSRF_INVALID(403)`、`VALIDATION_ERROR(422)`、`NOT_FOUND(404)`、`CONFLICT(409)`、`UPSTREAM_ERROR(502)`、`INTERNAL_ERROR(500)`。具体接口可增加语义化 code（如 `REPO_EXISTS`、`AUDIT_NOT_FOUND`、`HIGH_RISK_MANUAL`）。
+- 响应 DTO 白名单：任何响应不得包含密钥、密码、TOTP 密钥、access token、原始 Cookie。
+- 前端自动处理：401 回登录页；`ELEVATE_REQUIRED` 触发 elevate 流程；`CSRF_INVALID` 时重新拉取 `/api/auth/me`。
+
+## 2. 认证与管理员密码
+
+### SessionInfo
+
+```json
+{
+  "authenticated": true,
+  "csrf_token": "string",
+  "elevated_until": "2026-12-17T01:35:00Z",
+  "totp_configured": true,
+  "password_source": "stored"
+}
+```
+
+未登录时只返回 `{"authenticated": false}`（HTTP 200）。`password_source` 取值：`env_plain`（`APP_PASSWORD`）、`env_hash`（`APP_PASSWORD_HASH`）、`stored`（数据库中的哈希，来自自动生成或重置）。
+
+### 端点
+
+| 方法 路径 | 说明 | 请求 | 响应 |
+|---|---|---|---|
+| GET `/api/auth/me` | 当前会话 | 无 | 200 `SessionInfo` |
+| POST `/api/auth/login` | 密码 + TOTP 登录 | `{"password": "...", "totp": "123456"}` | 200 `SessionInfo`；设置 Cookie；失败 401 `INVALID_CREDENTIALS`；超限 429 `RATE_LIMITED` |
+| POST `/api/auth/logout` | 撤销当前会话 | 无 | 204；清除 Cookie |
+| POST `/api/auth/logout-all` | 撤销全部会话（elevate） | 无 | 204；清除 Cookie |
+| POST `/api/auth/elevate` | 提交 TOTP 提升 5 分钟（可配） | `{"totp":"123456"}` | `{"elevated_until":"..."}` |
+| POST `/api/auth/password/rotate` | 生成新管理员密码（elevate） | 无 | `{"password":"新密码"}`；撤销全部会话并清 Cookie；环境变量覆盖时 409 `PASSWORD_ENV_OVERRIDE` |
+
+说明：
+
+- 登录失败统一文案「登录失败」，不区分密码/TOTP；失败写入审计日志。
+- 登录限速按 IP（`login_max_attempts` / `login_window_seconds`）；超限返回 `429` 与 `Retry-After` 秒数。
+- `POST /api/auth/password/rotate` 仅在非环境变量模式可用；生成的密码同时写入 `<data>/admin_password`（0600）；响应中的明文只返回这一次。
+- TOTP 重置不提供 HTTP 接口，只能通过宿主机 CLI `totp reset`。
+
+## 3. 设置
+
+### SettingsResponse
+
+```json
+{
+  "values": {
+    "repo_check_interval_minutes": 60,
+    "repo_check_jitter_percent": 5,
+    "baseline_entries": 10,
+    "max_new_versions_per_run": 300,
+    "default_channel": "stable",
+    "default_source_strategy": "auto",
+    "scheduler_enabled": true,
+    "scheduler_poll_seconds": 5,
+    "fetch_concurrency": 2,
+    "llm_concurrency": 2,
+    "job_lease_seconds": 600,
+    "job_max_attempts": 3,
+    "github_oauth_client_id": "",
+    "github_oauth_scopes": "read:user",
+    "github_request_timeout_seconds": 20,
+    "github_request_retries": 2,
+    "github_proxy": "",
+    "llm_base_url": "",
+    "llm_model": "",
+    "llm_temperature": 0.2,
+    "llm_timeout_seconds": 120,
+    "llm_max_output_tokens": 4096,
+    "llm_max_input_chars": 40000,
+    "llm_retries": 3,
+    "llm_auto_audit": true,
+    "llm_daily_token_budget": 0,
+    "llm_price_input_per_million": 0,
+    "llm_price_output_per_million": 0,
+    "llm_proxy": "",
+    "session_days": 30,
+    "session_max_days": 90,
+    "elevate_minutes": 5,
+    "login_max_attempts": 5,
+    "login_window_seconds": 300,
+    "public_base_url": "",
+    "trust_proxy_headers": false,
+    "cookie_secure": "auto",
+    "timezone": "Asia/Shanghai"
+  },
+  "secrets": {"llm_api_key": false, "github_oauth_client_secret": false},
+  "defaults": {"...": "与 values 同键，值为代码内默认值"},
+  "sensitive_keys": [
+    "llm_api_key", "llm_base_url", "llm_proxy", "github_proxy",
+    "github_oauth_client_secret", "public_base_url", "trust_proxy_headers", "cookie_secure"
+  ],
+  "meta": {
+    "version": "0.2.0",
+    "password_source": "stored",
+    "password_env_override": false,
+    "password_rotate_allowed": true,
+    "password_file_exists": true,
+    "totp_configured": true,
+    "llm_configured": false,
+    "github_oauth": {
+      "configured": false,
+      "connected": false,
+      "login": null,
+      "avatar_url": null,
+      "scopes": null,
+      "connected_at": null,
+      "callback_url": "http://127.0.0.1:8000/api/github/oauth/callback"
+    },
+    "data_dir": "/data",
+    "listening": {"host": "0.0.0.0", "port": 8000}
+  }
+}
+```
+
+- `values` 仅包含非密钥设置（敏感但非密钥的设置也在其中，禁止返回密钥）。
+- `secrets` 只返回是否已配置（布尔）；密钥值永不返回。
+- `llm_configured` 为 `llm_base_url`、`llm_model`、`llm_api_key` 均非空。
+- `github_oauth.configured` 为 client id 与 client secret 均已配置；`connected` 为存在 access token。
+- `callback_url` 按 `public_base_url`（优先）或当前请求推导，始终为 `<base>/api/github/oauth/callback`。
+
+### 端点
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| GET `/api/settings` | 读取设置 | 会话 |
+| PUT `/api/settings` | 保存设置，body 为键值对象（任意子集） | 会话 + CSRF；若包含敏感键则 elevate |
+| POST `/api/settings/llm/test` | 用当前（或覆盖）配置测试 chat completions | 会话 + CSRF + elevate |
+
+`PUT /api/settings` 约定：
+
+- 非密钥键：只接受 `values` 中存在的键，值类型/范围按默认清单校验；未知键 400/422。
+- 密钥键：`"llm_api_key"`、`"github_oauth_client_secret"`。非空字符串 = 写入/更新（加密存储）；`null` = 清除；省略 = 不变；空字符串视为校验错误（前端未填写时应省略该字段）。
+- 敏感键（`sensitive_keys`）任一出现（包括清除）均要求 elevate；否则 `403 ELEVATE_REQUIRED`。
+- 成功返回完整 `SettingsResponse`。修改调度/并发/LLM/GitHub/会话/限速等参数后立即生效（下一次轮询/下一次请求读取新值）。
+- 字符串键做 `strip` 后校验；URL 类键校验协议与合法性；`cookie_secure` ∈ `auto|always|never`；`timezone` 必须是有效 IANA 时区。
+
+`POST /api/settings/llm/test`：
+
+```json
+// 请求（所有字段可选，省略使用已保存值；api_key 省略则使用已保存密钥）
+{
+  "base_url": "https://api.example.com/v1",
+  "api_key": "sk-...",
+  "model": "deepseek-chat",
+  "temperature": 0.2,
+  "timeout_seconds": 30,
+  "max_output_tokens": 256,
+  "proxy": ""
+}
+```
+
+响应 `{"ok": true, "model": "...", "latency_ms": 123, "reply": "...", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}`；上游失败返回 `502 UPSTREAM_ERROR`（`message` 可展示），未配置返回 `409 LLM_NOT_CONFIGURED`。
+
+## 4. GitHub OAuth
+
+GitHub OAuth 仅用于 GitHub API 授权，不是本站登录方式。
+
+### GitHubOAuthStatus
+
+```json
+{
+  "configured": true,
+  "connected": true,
+  "login": "zsrs2577",
+  "avatar_url": "https://avatars.githubusercontent.com/...",
+  "scopes": "read:user",
+  "connected_at": "2026-12-17T01:40:00Z",
+  "callback_url": "https://monitor.example.com/api/github/oauth/callback"
+}
+```
+
+### 端点
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| GET `/api/github/oauth/status` | 当前 OAuth 状态 | 会话 |
+| POST `/api/github/oauth/start` | 创建 state 并返回 GitHub 授权地址，前端用 `window.open` 打开 | 会话 + CSRF + elevate；未配置 409 `GITHUB_OAUTH_NOT_CONFIGURED` |
+| GET `/api/github/oauth/callback?code=&state=` | GitHub 回调：换取 token、保存、302 到前端 `/oauth/github?github=ok\|error` | 需要当前会话 Cookie；state 必须绑定该会话且未过期；无需 CSRF |
+| POST `/api/github/oauth/disconnect` | 删除 access token 与元数据 | 会话 + CSRF + elevate |
+
+`POST /api/github/oauth/start` 响应：`{"authorize_url": "https://github.com/login/oauth/authorize?...", "state_expires_at": "..."}`。
+回调成功后浏览器跳转 `/oauth/github?github=ok`；失败跳转 `/oauth/github?github=error&message=<urlencoded>`。前端 `/oauth/github` 页面把结果 `postMessage` 给打开它的设置页（origin 限定同源）并关闭弹窗。
+
+GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默认 scope 为 `read:user`；私有仓库场景改 `github_oauth_scopes` 为 `read:user repo`（或等价最小权限）并重连。
+
+## 5. 仓库
+
+### RepoSummary
+
+```json
+{
+  "id": 1,
+  "name": "DeepSeek Harness",
+  "url": "https://github.com/deepseek-ai/deepseek-harness",
+  "owner": "deepseek-ai",
+  "repo": "deepseek-harness",
+  "channel": "any",
+  "source_strategy": "auto",
+  "interval_minutes": null,
+  "effective_interval_minutes": 60,
+  "baseline_entries": null,
+  "effective_baseline_entries": 10,
+  "proxy_mode": "inherit",
+  "enabled": true,
+  "last_version": "v0.3.0-rc.3",
+  "last_checked_at": "2026-12-17T01:00:00Z",
+  "last_success_at": "2026-12-17T01:00:00Z",
+  "next_check_at": "2026-12-17T02:00:00Z",
+  "last_error": null,
+  "latest_release": {
+    "version": "v0.3.0-rc.3",
+    "published_at": "2026-12-16T08:23:14Z",
+    "is_prerelease": true,
+    "source_url": "https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3"
+  },
+  "pending_reviews": 2,
+  "created_at": "2026-12-17T01:00:00Z",
+  "updated_at": "2026-12-17T01:00:00Z"
+}
+```
+
+`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。
+
+### RepoDetail
+
+```json
+{
+  "...": "RepoSummary 的全部字段",
+  "stats": {"releases": 120, "approved": 100, "draft": 3, "rejected": 2, "failed": 1, "no_audit": 14},
+  "recent_runs": [ /* 最近 5 条 Run，最新在前 */ ]
+}
+```
+
+### 端点
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| GET `/api/repos` | `{"items": RepoSummary[]}`，按创建顺序/名称 | 会话 |
+| POST `/api/repos` | 新增仓库 | 会话 + CSRF；重复 409 `REPO_EXISTS` |
+| GET `/api/repos/{id}` | `RepoDetail` | 会话 |
+| PATCH `/api/repos/{id}` | 修改名称/渠道/来源策略/间隔/基线/proxy_mode/enabled（URL 不可改） | 会话 + CSRF |
+| DELETE `/api/repos/{id}` | 删除仓库及其 releases/audits/runs/相关 jobs | 会话 + CSRF + elevate |
+| POST `/api/repos/{id}/check` | 立即检查（入队或复用已有 fetch 任务） | 会话 + CSRF |
+| POST `/api/repos/{id}/backfill` | 回填正文/补审 | 会话 + CSRF + elevate |
+| GET `/api/repos/{id}/versions` | 版本分页 | 会话 |
+| GET `/api/repos/{id}/changelog` | 下载该仓库已通过版本的 Markdown changelog | 会话 |
+
+创建/修改 body（都可选，除创建时 `url` 必填）：
+
+```json
+{
+  "url": "https://github.com/owner/repo",
+  "name": "可选名称，默认取 repo 名",
+  "channel": "stable|any",
+  "source_strategy": "auto|releases|tags|changelog",
+  "interval_minutes": null,
+  "baseline_entries": null,
+  "proxy_mode": "inherit|proxy|direct",
+  "enabled": true
+}
+```
+
+- `url` 仅接受 `https://github.com/<owner>/<repo>`（可带尾部 `/` 或 `.git`），owner/repo 字符按 GitHub 用户名/仓库名规则校验；403/404 等网络错误不阻止创建。
+- `interval_minutes`: `null` 或 5–10080；`baseline_entries`: `null` 或 0–100。
+- 创建响应 201 `RepoSummary`；修改响应 200 `RepoSummary`。
+- check/backfill 响应：`{"job_id": 12, "enqueued": true, "status": "queued"}`；已有活动任务时 `enqueued: false` 并返回已有 job id/status。
+- `DELETE` 响应 204。
+
+### 版本列表（`GET /api/repos/{id}/versions`）
+
+查询参数：`page`、`page_size`、`status`（`all|no_audit|draft|approved|rejected|failed`，默认 `all`）、`q`（版本或标题/原文子串，大小写不敏感）。
+
+```json
+{
+  "items": [
+    {
+      "id": 10,
+      "version": "v1.2.0",
+      "published_at": "2026-12-16T08:23:14Z",
+      "is_prerelease": false,
+      "is_baseline": false,
+      "body_source": "api",
+      "source_url": "https://github.com/owner/repo/releases/tag/v1.2.0",
+      "fetched_at": "2026-12-17T01:00:00Z",
+      "audit": {
+        "id": 3, "status": "draft", "confidence": "high", "high_risk": false,
+        "risk_flags": {"breaking": false, "security": false, "major": false},
+        "reviewed_at": null, "model": "deepseek-chat"
+      }
+    }
+  ],
+  "total": 1, "page": 1, "page_size": 20
+}
+```
+
+`audit` 可为 `null`（未审核）；排序 `COALESCE(published_at, fetched_at) DESC, id DESC`。
+
+## 6. 版本与审核
+
+### ReleaseDetail
+
+```json
+{
+  "id": 10,
+  "repo": {"id": 1, "name": "DeepSeek Harness", "owner": "deepseek-ai", "repo": "deepseek-harness", "url": "https://github.com/deepseek-ai/deepseek-harness"},
+  "version": "v1.2.0",
+  "published_at": "2026-12-16T08:23:14Z",
+  "is_prerelease": false,
+  "is_baseline": false,
+  "source_url": "https://github.com/...",
+  "raw_body": "原文 Markdown/HTML/文本",
+  "body_source": "api",
+  "raw_hash": "sha256 hex",
+  "fetched_at": "2026-12-17T01:00:00Z",
+  "audit": {
+    "id": 3,
+    "status": "draft",
+    "prompt_version": "audit_v1",
+    "model": "deepseek-chat",
+    "draft_json": {"no_user_visible_changes": false, "confidence": "high", "risk": {"breaking": false, "security": false, "major": false}, "items": []},
+    "draft_md": "## v1.2.0 · 2026-12-16\n\n- **功能**：...",
+    "final_md": null,
+    "confidence": "high",
+    "high_risk": false,
+    "risk_flags": {"breaking": false, "security": false, "major": false},
+    "tokens_in": 1200,
+    "tokens_out": 300,
+    "cost_usd": 0.0,
+    "error": null,
+    "review_note": null,
+    "reviewed_at": null,
+    "created_at": "2026-12-17T01:01:00Z",
+    "updated_at": "2026-12-17T01:01:00Z"
+  }
+}
+```
+
+`audit` 可为 `null`。
+
+### 端点
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| GET `/api/versions/{id}` | `ReleaseDetail`（id 为 release id） | 会话 |
+| PATCH `/api/versions/{id}` | 保存草稿/定稿，body `{"final_md"?: string, "draft_md"?: string}` | 会话 + CSRF |
+| POST `/api/versions/{id}/approve` | 通过，body 可选 `{"final_md"?: string}` | 会话 + CSRF |
+| POST `/api/versions/{id}/reject` | 驳回，body 可选 `{"note"?: string}` | 会话 + CSRF |
+| POST `/api/versions/{id}/reaudit` | 重新审核（入队） | 会话 + CSRF |
+| GET `/api/reviews` | 复核队列 | 会话 |
+| POST `/api/reviews/bulk` | 批量通过/驳回/重审 | 会话 + CSRF + elevate |
+
+- PATCH/approve/reject 要求 audit 已存在，否则 `409 AUDIT_NOT_FOUND`；返回更新后的 `ReleaseDetail`。
+- 单条 approve/reject/编辑/重审不要求 elevate；批量操作需要。
+- reject 的 `note` 存入 `audit.review_note`。
+- reaudit 响应 `{"job_id": 21, "enqueued": true}`；无正文 409 `NO_RELEASE_BODY`，LLM 未配置 409 `LLM_NOT_CONFIGURED`，预算耗尽 429 `LLM_BUDGET_EXHAUSTED`，已有进行中的审核任务时 `enqueued:false` 复用 job。
+- 审核完成的 `draft_md`/`final_md` 会同步更新 FTS 索引。
+
+### 复核队列（`GET /api/reviews`）
+
+查询参数：`page`、`page_size`、`status`（`pending`（默认，= draft + failed）| `draft` | `failed` | `approved` | `rejected` | `all`）、`repo_id`、`q`。
+
+```json
+{
+  "items": [
+    {
+      "release_id": 10,
+      "version": "v1.2.0",
+      "repo_id": 1,
+      "repo_name": "DeepSeek Harness",
+      "published_at": "2026-12-16T08:23:14Z",
+      "source_url": "https://github.com/...",
+      "audit": {
+        "id": 3, "status": "draft", "confidence": "high", "high_risk": false,
+        "risk_flags": {"breaking": false, "security": false, "major": false},
+        "model": "deepseek-chat", "updated_at": "2026-12-17T01:01:00Z"
+      },
+      "draft_md": "...", "final_md": null, "review_note": null,
+      "error": null
+    }
+  ],
+  "total": 1, "page": 1, "page_size": 20
+}
+```
+
+排序：`audit.updated_at DESC`。
+
+### 批量操作（`POST /api/reviews/bulk`）
+
+```json
+{"version_ids": [10, 11], "action": "approve", "note": "可选"}
+```
+
+`action` ∈ `approve|reject|reaudit`。响应：
+
+```json
+{
+  "results": [
+    {"version_id": 10, "ok": true, "status": "approved", "error": null},
+    {"version_id": 11, "ok": false, "status": null, "error": "HIGH_RISK_MANUAL"}
+  ]
+}
+```
+
+- 批量 approve **跳过** `high_risk=true` 的条目（`error: "HIGH_RISK_MANUAL"`）；单条可通过。
+- 批量 reject/reaudit 逐条处理；不存在的 id 返回 `ok:false, error:"NOT_FOUND"`。
+- 单条失败不阻塞其他条目；操作写审计日志。
+
+## 7. 报告与 changelog
+
+| 方法 路径 | 说明 | 响应 |
+|---|---|---|
+| GET `/api/reports` | 日报日期列表 | `{"items":[{"date":"2026-12-16","count":2,"repo_count":2}]}` 按日期倒序 |
+| GET `/api/reports/{date}` | 日报详情 | `{"date":"2026-12-16","markdown":"...","entries":[{"version_id":10,"repo_id":1,"repo_name":"...","version":"v1.2.0","published_at":"...","final_md":"...","source_url":"..."}]}`；无条目 404 `REPORT_NOT_FOUND` |
+| GET `/api/reports/{date}/download` | 下载 Markdown | `text/markdown`，`Content-Disposition: attachment; filename="report-YYYY-MM-DD.md"` |
+| GET `/api/repos/{id}/changelog` | 下载仓库 changelog | `text/markdown`，`Content-Disposition: attachment; filename="<repo>.md"` |
+
+- 日报只包含审核通过的版本；按 `published_at` 在设置时区的日期归组（缺失时用 `fetched_at`）。
+- changelog 按发布时间倒序，包含仓库内所有已通过版本。
+
+## 8. 搜索
+
+`GET /api/search?q=&repo_id=&date_from=&date_to=&page=&page_size=`
+
+- `q` 必填（1–200 字符），FTS5 语法按用户输入做安全转义（不直接暴露 MATCH 语法）；
+- `date_from`/`date_to` 为 `YYYY-MM-DD`（按设置时区解释，包含边界）；
+- 响应：
+
+```json
+{
+  "items": [
+    {
+      "release_id": 10,
+      "version": "v1.2.0",
+      "repo_id": 1,
+      "repo_name": "DeepSeek Harness",
+      "published_at": "2026-12-16T08:23:14Z",
+      "audit_status": "approved",
+      "snippet": "……匹配片段……",
+      "source_url": "https://github.com/..."
+    }
+  ],
+  "total": 1, "page": 1, "page_size": 20
+}
+```
+
+索引文本：仓库名、版本号、原文、草稿 Markdown、定稿 Markdown；`snippet` 为纯文本（含省略号），前端按文本展示。
+
+## 9. 运行记录
+
+### Run
+
+```json
+{
+  "id": 5,
+  "repo_id": 1,
+  "repo_name": "DeepSeek Harness",
+  "trigger": "schedule",
+  "status": "success",
+  "started_at": "2026-12-17T01:00:00Z",
+  "finished_at": "2026-12-17T01:00:05Z",
+  "route": "api+git",
+  "fetched_count": 30,
+  "new_count": 1,
+  "deferred_count": 0,
+  "error": null,
+  "meta": {"deferred_versions": [], "llm_auto_audit": true}
+}
+```
+
+| 方法 路径 | 说明 |
+|---|---|
+| GET `/api/runs?repo_id=&status=&trigger=&page=&page_size=` | 分页 `Run[]`，最新在前 |
+| GET `/api/runs/{id}` | 单条 `Run` |
+
+`status` ∈ `success|partial|error|unchanged`；`trigger` ∈ `schedule|manual|backfill`。
+
+## 10. 全局状态
+
+`GET /api/status`
+
+```json
+{
+  "version": "0.2.0",
+  "server_time": "2026-12-17T01:30:00Z",
+  "scheduler": {
+    "enabled": true,
+    "running": true,
+    "last_tick_at": "2026-12-17T01:29:58Z",
+    "poll_seconds": 5,
+    "active_fetch": 1,
+    "active_llm": 0,
+    "queue": {"queued": 2, "running": 1, "queued_fetch": 1, "queued_llm": 1, "failed_last_24h": 0},
+    "last_error": null
+  },
+  "counts": {
+    "repos": 3, "enabled_repos": 3, "releases": 120,
+    "pending_reviews": 4, "draft_audits": 3, "failed_audits": 1, "approved": 100,
+    "next_check_at": "2026-12-17T01:45:00Z"
+  },
+  "github": {"configured": true, "connected": true, "login": "zsrs2577"},
+  "llm": {"configured": true, "model": "deepseek-chat"},
+  "recent_runs": [ /* 最近 5 条 Run */ ]
+}
+```
+
+- `pending_reviews` = draft + failed 审核数。
+- 未启用调度器时 `scheduler.running` 为 false、`queue` 仍可反映手动任务。
+
+## 11. 审计日志
+
+`GET /api/audit-log?page=&page_size=&action=&result=`
+
+```json
+{
+  "items": [
+    {
+      "id": 1,
+      "ts": "2026-12-17T01:25:00Z",
+      "session_id": "hash-prefix-or-null",
+      "ip": "203.0.113.10",
+      "action": "settings.update",
+      "target": "llm_api_key",
+      "detail": {"keys": ["llm_api_key"]},
+      "result": "success"
+    }
+  ],
+  "total": 1, "page": 1, "page_size": 20
+}
+```
+
+`result` ∈ `success|failure`；敏感值不写入 `detail`。
+
+## 12. 健康检查
+
+`GET /healthz`（无需登录）：`{"status":"ok","version":"0.2.0"}`。容器/外部反代用它探活。
+
+## 13. 静态资源与 SPA
+
+- 除 `/api/*`、`/healthz` 外，非 API 的 GET 请求由前端 SPA 接管：存在静态文件则返回文件，否则返回 `frontend/dist/index.html`。
+- 未匹配的 `/api/*` 返回 JSON 404（`NOT_FOUND`），不会被 SPA 吞掉。
+- 应用中间件设置安全响应头（CSP、X-Content-Type-Options、Referrer-Policy、X-Frame-Options、Permissions-Policy 等）。
+- 不使用 SSE；前端轮询 `/api/status`（15–30 秒）。
+
+## 14. 实现约定（前后端共同遵守）
+
+- 请求体/响应字段使用 snake_case；
+- Pydantic 校验错误统一包装为 `VALIDATION_ERROR`；
+- 所有 SQL 通过参数化查询；FTS 查询转义用户输入；
+- 时间存 UTC，前端按浏览器时区或设置时区展示；
+- 列表接口提供稳定排序；
+- 写接口建议幂等（重复提交同一操作不产生重复数据/任务）。

@@ -1,0 +1,68 @@
+# =============================================================================
+# GitHub Release Watch · Docker Compose（只含 app 服务）
+# =============================================================================
+# 本项目是标准 HTTP 服务，只发布 app 的 HTTP 端口；HTTPS、域名与反向代理由外部独立
+# 进程负责，本项目不提供 OpenResty / 证书 / TLS 终止配置。
+#
+# 镜像由 GitHub Actions 构建并推送到 GHCR（见 .github/workflows/ci.yml）；
+# 本文件**不含 build**，本地与服务器都只拉取远端镜像，不执行本地构建：
+#   docker compose -f deploy/docker-compose.yml pull
+#   docker compose -f deploy/docker-compose.yml up -d
+#
+# 变量说明：
+# - Compose 自动加载本文件所在目录（deploy/）下的 .env 做 ${VAR} 替换，
+#   可用其中 IMAGE_TAG / APP_PORT / APP_TZ，也可在命令行覆盖：
+#     IMAGE_TAG=v0.2.0 docker compose -f deploy/docker-compose.yml up -d
+# - app 的引导环境变量通过 env_file 注入；deploy/.env 是可选的（required: false，
+#   需要 Docker Compose v2.24+）。没有 .env 时使用默认值，首次启动由应用在 /data 自动生成
+#   管理员密码与主密钥（详见 deploy/README.md 与 deploy/env.example）；
+# - 含 $ 的值（如 APP_PASSWORD_HASH）在 .env 中必须用单引号包裹，否则 Compose 的插值会破坏它；
+# - 不要在 compose 文件中写明文密钥；deploy/.env 已被根 .gitignore 忽略，权限保持 600。
+#
+# 路径以本文件所在目录 deploy/ 为基准：../data 即仓库根目录的 data/。
+# 启动前必须保证宿主机 data/ 属于 10001:10001 且权限 700（见 deploy/README.md）。
+# =============================================================================
+name: github-release-watch
+
+services:
+  app:
+    # 远端镜像；标签规则见 deploy/README.md 与 .github/workflows/ci.yml。
+    # 生产建议固定为版本标签（如 v0.2.0 / 0.2.0，具体以当前 VERSION.md 为准）或完整 sha 标签（sha-<40 位 SHA>）。
+    image: ghcr.io/zsrs2577/github-release-watch:${IMAGE_TAG:-dev}
+    # 固定容器名，与运维命令 `docker exec -it release-watch-app ...` 一致。
+    container_name: release-watch-app
+    # 非 root 运行：与镜像内 UID/GID 10001 及宿主机 data/ 属主一致。
+    user: "10001:10001"
+    # 引导环境变量来自 deploy/.env；文件可选，缺失时不影响启动（Compose v2.24+ 的长语法）。
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      # 容器内应用固定监听 8000：与镜像 EXPOSE、HEALTHCHECK 以及 ports 的目标端口一致。
+      # deploy/.env 中的 APP_PORT 仅用于宿主机发布端口（见下方 ports），不会改变容器内端口。
+      APP_PORT: "8000"
+      # 与镜像内 ENV 一致，显式固定，避免 .env 误改导致与卷/静态产物路径不一致。
+      APP_DATA_DIR: /data
+      FRONTEND_DIST: /app/static
+      # 容器时区与后端 APP_TZ 由同一个变量派生，避免两处不一致；默认 Asia/Shanghai。
+      TZ: ${APP_TZ:-Asia/Shanghai}
+      APP_TZ: ${APP_TZ:-Asia/Shanghai}
+    ports:
+      # 仅发布 app 的 HTTP 端口；APP_PORT 只影响宿主机端口。
+      - "${APP_PORT:-8000}:8000"
+    volumes:
+      # 运行时持久数据（SQLite、TOTP 密钥、主密钥文件、初始密码文件、日志、导出等）。
+      - ../data:/data
+    # 根文件系统只读；只允许写 /data（卷）与 /tmp（tmpfs）。
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    restart: unless-stopped
+    # healthcheck 继承镜像内定义（GET http://127.0.0.1:8000/healthz），此处不重复。
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

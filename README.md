@@ -1,2 +1,149 @@
-# github-release-watch
-自用 GitHub 版本监控与中文审核整理站（FastAPI + Vue 3 + OpenResty，TOTP 登录）
+# GitHub Release Watch
+
+单管理员自用的 **GitHub 版本监控 + 中文审核整理** Web 服务：定时抓取 GitHub 仓库的 Releases / tags / CHANGELOG，用大模型把发布说明整理成中文核心变更，经人工复核后生成版本日志与日报。
+
+当前版本与变更记录见 [VERSION.md](VERSION.md)；设计见 [docs/PROJECT_INIT.md](docs/PROJECT_INIT.md)，接口契约见 [docs/API.md](docs/API.md)。
+
+## 功能
+
+- **版本监控**：GitHub REST API（GitHub OAuth 认证优先）抓取全部 releases，并用 tags 补全所有版本；API 受限时回退 Atom / `git ls-remote`；支持 `auto` / `releases` / `tags` / `changelog` 来源策略。
+- **调度**：每仓库默认 **60 分钟** 检查一次（±抖动），支持逐仓库覆盖间隔；手动检查、回填、暂停/启用、并发上限、任务租约与失败重试、失败退避；参数在设置页实时调整。
+- **GitHub OAuth**：设置页弹窗授权 GitHub OAuth App；access token 与 client secret 只在服务端加密存储；用于认证 GitHub API 避免限额与风控；未授权时自动回退公开抓取。
+- **LLM 审核**：只支持 OpenAI 兼容 **chat completions**；中文摘要、核心变更筛选、证据与置信度、破坏性/安全/大版本风险标记；结构化 JSON 校验、重试、缓存、token 预算与调用记录。
+- **人工复核**：原文与中文草稿/定稿对照；通过、驳回、重审、批量操作；高风险版本禁止批量通过；通过后才进入 changelog 与日报。
+- **报告与搜索**：仓库 changelog、按日报告（Markdown 下载）、SQLite FTS5 全文搜索。
+- **设置页**：仓库/调度、GitHub OAuth、LLM、认证与会话、站点与网络等全部参数分组配置；密钥只写；敏感字段需 TOTP 二次验证。
+- **认证**：管理员密码（首次自动生成、可用环境变量覆盖）+ TOTP；会话 Cookie、CSRF、elevate、登录限速、审计日志。
+- **部署**：GitHub Actions 测试并构建多阶段镜像推送 GHCR；`docker compose` 只拉取远端镜像运行；应用自身托管前端，是标准 HTTP 服务，HTTPS/反代交给外部独立进程。
+
+## 技术栈
+
+- 后端：Python 3.14、FastAPI、Uvicorn（单 worker）、Pydantic v2、SQLAlchemy 2、SQLite（WAL + FTS5）、httpx、pyotp、argon2-cffi、cryptography
+- 前端：Vue 3、Vite、TypeScript、**Naive UI**、Vue Router、Pinia、markdown-it、DOMPurify、dayjs
+- 工程：uv、npm、Docker（仅 CI 构建）、GitHub Actions、GHCR
+
+## 架构
+
+```text
+浏览器（Vue 3 + Naive UI SPA）
+   │ HTTP（可选的外部反向代理负责 HTTPS / 域名）
+   ▼
+FastAPI / Uvicorn 单进程
+   ├─ 静态托管 frontend/dist（SPA 回退）
+   ├─ /api/* REST 接口
+   ├─ 调度器（SQLite jobs + 租约 + 抓取/审核并发）
+   ├─ GitHub 抓取（API → Atom / git ls-remote / CHANGELOG）
+   ├─ LLM 审核（chat completions）
+   └─ 认证、设置、报告、搜索、审计
+/data：SQLite、master.key、totp_secret、自动生成的 admin 密码、日志
+```
+
+项目**不包含** OpenResty / 证书 / TLS 配置。应用监听标准 HTTP 端口（默认 8000）；公网部署时在外部放一个反向代理终止 TLS，再转发到本应用。
+
+## 目录结构
+
+```text
+backend/                 FastAPI 后端（app/、tests/、pyproject.toml、uv.lock）
+frontend/                Vue 3 + Naive UI 前端（src/、dist/ 构建产物）
+deploy/                  docker-compose.yml、env.example、部署说明
+docs/                    设计（PROJECT_INIT.md）、API（API.md）、开发说明（DEVELOPMENT.md）
+.github/workflows/       CI 测试、GHCR 镜像构建与冒烟
+Dockerfile, .dockerignore
+VERSION.md               版本管理规则与变更记录
+```
+
+## 本地开发
+
+要求：Python 3.14、[uv](https://docs.astral.sh/uv/) 0.13.6、Node 24 / npm、git；可选 Docker Compose 用于生产部署验证。详细说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+
+```bash
+# 后端（默认监听 0.0.0.0:8000，数据目录默认仓库根 data/）
+cd backend
+uv sync
+uv run python -m app
+
+# 前端开发（另一个终端；/api 与 /healthz 代理到 127.0.0.1:8000）
+cd frontend
+npm ci
+npm run dev
+```
+
+首次启动后，管理员密码与 TOTP 需要从容器/本机获取：
+
+```bash
+# 查看/重置管理员密码（自动生成模式下）
+cd backend
+uv run python -m app.cli password show
+uv run python -m app.cli password reset
+
+# 查看/重置 TOTP（把 otpauth URI 加入认证器）
+uv run python -m app.cli totp show
+uv run python -m app.cli totp reset
+```
+
+- 管理员密码默认由应用生成，写入数据目录 `admin_password`（0600），数据库只存密码/TOTP/；推荐把密码导入密码管理器。也可以用 `APP_PASSWORD`（明文）或 `APP_PASSWORD_HASH`（Argon2 哈希）覆盖。详见设计文档第 6、7 节。
+- TOTP 为强制第二因素；登录后进入设置页配置 LLM、GitHub OAuth、仓库与调度参数。
+
+## 生产部署（使用 CI 构建的镜像）
+
+镜像由 GitHub Actions 构建并推送：
+
+```text
+ghcr.io/zsrs2577/github-release-watch:<tag>
+```
+
+`<tag>` 可为分支名（`dev` / `main`）、版本号、`sha-<commit>`；`main` 同时发布 `latest`。本地/服务器**不要** `docker build`，只拉取远端镜像：
+
+```bash
+cd deploy
+cp env.example .env        # 按需编辑；不要提交 .env
+mkdir -p ../data && chown -R 10001:10001 ../data && chmod 700 ../data
+docker compose pull
+docker compose up -d
+curl http://127.0.0.1:8000/healthz
+```
+
+- 受限网络拉取 GHCR 失败时，按 [deploy/README.md](deploy/README.md) 为 Docker 配置代理 `http://192.168.4.5:7897`；GitHub 托管 runner 直连，不使用该代理。
+- `data/` 需对容器 UID 10001 可写；`deploy/.env` 保存引导用环境变量（多为可选项）。备份 `data/` 与 `deploy/.env`（尤其 `APP_MASTER_KEY`）。
+- 公网使用 HTTPS 时，由外部反向代理负责 TLS；在设置页填写 `public_base_url`，并在反代传递 `X-Forwarded-Proto`，必要时开启 `trust_proxy_headers`。GitHub OAuth App 的回调地址是 `<public_base_url>/api/github/oauth/callback`。
+- 升级：`docker compose pull && docker compose up -d`；启动时自动执行数据库迁移。
+
+完整部署、镜像标签、代理与首次启动步骤见 [deploy/README.md](deploy/README.md)。
+
+## CI/CD
+
+- `.github/workflows/ci.yml`：push 到 `dev`/`main`、tag、PR 触发；运行后端 pytest（Python 3.14 + uv 0.13.6）与前端 type-check/build；非 PR 的 push 构建并推送 GHCR 镜像；push 后使用 `GITHUB_TOKEN` 拉取刚推送的镜像做 `/healthz` 容器冒烟。
+- 本地不构建镜像；需要验证镜像时等待 CI 推送后拉取。
+
+## 设置项与默认值
+
+- 仓库检查全局默认 **60 分钟**（`repo_check_interval_minutes`），每仓库可通过 `interval_minutes` 覆盖；退避、抖动、并发、租约、重试、基线版本数、每轮最大新版本数等均可配置。
+- LLM：base URL、API key、模型、温度、超时、最大输入/输出、重试、自动审核、每日 token 预算与可选价格；仅 chat completions。
+- GitHub：OAuth App Client ID/Secret、scope、回调地址（由 `public_base_url` 推导）、请求超时/重试、代理。
+- 认证：会话滑动/绝对有效期、elevate 时长、登录失败次数与窗口、时区、Secure Cookie 策略。
+- 全部键、默认值与校验范围见 [docs/PROJECT_INIT.md](docs/PROJECT_INIT.md) 第 6.5 节与 [docs/API.md](docs/API.md) 第 3 节；设置页保存后实时生效。
+
+## GitHub OAuth 配置
+
+1. 在 GitHub → Settings → Developer settings → OAuth Apps 新建 OAuth App（或使用已有应用）。
+2. 在设置页填写 Client ID / Client Secret；把页面显示的回调地址（`<public_base_url>/api/github/oauth/callback`）登记到 OAuth App。
+3. 点击“连接 GitHub”，在弹窗完成授权；token 加密保存在服务端数据库。
+4. 默认 scope `read:user`；若要监控私有仓库，把 scope 改为 `read:user repo`（或更小权限）后重新连接。
+
+## 测试
+
+```bash
+cd backend && uv run pytest
+backend/.venv/bin/python backend/tests/regression/test_version_sync.py
+cd frontend && npm run type-check && npm run build
+```
+
+## 版本管理与分支
+
+- `main`：里程碑（X.0.0）；`dev`：远端次版本（X.Y.0，只合并）；`dev-dev`：本地唯一活跃开发分支（X.Y.Z）。
+- 每个提交同步更新 `VERSION.md`、`backend/pyproject.toml`、`backend/uv.lock`、`frontend/package.json`，提交信息末尾带 `(vX.Y.Z)`。
+- 推送 `main`/`dev` 需用户确认；`dev-dev` 不上云。完整规则见 [VERSION.md](VERSION.md)。
+
+## 许可
+
+见 [LICENSE](LICENSE)。

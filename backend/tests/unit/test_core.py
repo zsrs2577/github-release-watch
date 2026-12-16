@@ -1,0 +1,417 @@
+"""核心工具单元测试：加密、密码、TOTP、限速、时间、版本、解析、迁移、日志脱敏。"""
+
+from __future__ import annotations
+
+import base64
+import json
+import logging
+import random
+from datetime import datetime, timedelta
+from pathlib import Path
+
+import pytest
+
+from app.api.repos import parse_github_url
+from app.core import passwords, timeutil
+from app.core.config import AppSettings
+from app.core.crypto import CryptoBox, CryptoError, decode_master_key, load_crypto, write_private_file
+from app.core.errors import AppError
+from app.core.logging import REDACTOR, register_secret, setup_logging
+from app.core.ratelimit import RateLimiter
+from app.core.settings_specs import DEFAULT_VALUES, SETTING_KEYS, SENSITIVE_KEYS
+from app.core.totp import ensure_totp_secret, read_totp_secret, reset_totp_secret
+from app.db.engine import create_engine_for
+from app.db.migrations import apply_migrations, current_version, latest_version
+from app.schemas.audit import (
+    AuditResult,
+    extract_json_object,
+    parse_audit_result,
+    parse_cached_result,
+    render_draft_md,
+)
+from app.services import fetcher, github, search
+from app.services.settings import validate_llm_base_url
+
+
+def test_crypto_box_roundtrip_and_aad(tmp_path: Path) -> None:
+    key = base64.b64encode(b"k" * 32).decode()
+    box = CryptoBox(decode_master_key(key))
+    ciphertext, nonce = box.encrypt("超级机密 sk-123", aad="llm_api_key")
+    assert ciphertext != "超级机密 sk-123"
+    assert box.decrypt(ciphertext, nonce, aad="llm_api_key") == "超级机密 sk-123"
+    with pytest.raises(CryptoError):
+        box.decrypt(ciphertext, nonce, aad="other")
+    # 随机 nonce：同一明文两次密文不同
+    c2, n2 = box.encrypt("超级机密 sk-123", aad="llm_api_key")
+    assert (c2, n2) != (ciphertext, nonce)
+    with pytest.raises(CryptoError):
+        CryptoBox(b"short")  # type: ignore[arg-type]
+    with pytest.raises(CryptoError):
+        decode_master_key("not-base64-key")
+
+
+def test_load_crypto_creates_and_reuses_key(tmp_path: Path) -> None:
+    data_dir = tmp_path / "data"
+    first = load_crypto(data_dir, None)
+    key_path = data_dir / "master.key"
+    assert key_path.is_file()
+    assert (key_path.stat().st_mode & 0o777) == 0o600
+    second = load_crypto(data_dir, None)
+    assert first.master_key == second.master_key
+    # 环境变量优先且不写文件
+    env_key = base64.b64encode(b"e" * 32).decode()
+    other_dir = tmp_path / "env"
+    third = load_crypto(other_dir, env_key)
+    assert third.master_key == b"e" * 32
+    assert not (other_dir / "master.key").exists()
+
+
+def test_write_private_file(tmp_path: Path) -> None:
+    target = tmp_path / "nested" / "secret.txt"
+    write_private_file(target, "line\n")
+    assert target.read_text() == "line\n"
+    assert (target.stat().st_mode & 0o777) == 0o600
+
+
+def test_passwords() -> None:
+    raw = passwords.hash_password("correct-horse-battery")
+    assert raw.startswith("$argon2id$")
+    assert passwords.verify_password(raw, "correct-horse-battery")
+    assert not passwords.verify_password(raw, "wrong")
+    assert passwords.is_argon2_hash(raw)
+    assert not passwords.is_argon2_hash("plain")
+    assert not passwords.verify_password("not-a-hash", "anything")
+    generated = passwords.generate_password()
+    assert len(generated) == 24
+    for length in (8, 16, 32):
+        assert len(passwords.generate_password(length)) == length
+
+
+def test_totp_helpers(tmp_path: Path) -> None:
+    path = tmp_path / "totp_secret"
+    secret, created = ensure_totp_secret(path)
+    assert created is True
+    assert len(secret) >= 16
+    assert (path.stat().st_mode & 0o777) == 0o600
+    again, created2 = ensure_totp_secret(path)
+    assert again == secret and created2 is False
+    assert read_totp_secret(path) == secret
+    new_secret = reset_totp_secret(path)
+    assert new_secret != secret
+    assert read_totp_secret(path) == new_secret
+    # 空文件/缺失时读取返回 None
+    assert read_totp_secret(tmp_path / "missing") is None
+
+
+def test_rate_limiter() -> None:
+    limiter = RateLimiter()
+    assert limiter.retry_after("k", 3, 60) is None
+    for _ in range(3):
+        limiter.record_failure("k", 60)
+    wait = limiter.retry_after("k", 3, 60)
+    assert wait is not None and 1 <= wait <= 60
+    assert limiter.retry_after("other", 3, 60) is None
+    limiter.reset("k")
+    assert limiter.retry_after("k", 3, 60) is None
+    limiter.record_failure("x", 60)
+    limiter.clear()
+    assert limiter.retry_after("x", 1, 60) is None
+
+
+def test_time_helpers() -> None:
+    assert timeutil.to_iso(None) is None
+    naive = datetime(2026, 12, 1, 10, 30, 15, 999999)
+    assert timeutil.to_iso(naive) == "2026-12-01T10:30:15Z"
+    assert timeutil.to_iso("2026-12-01T10:30:15Z") == "2026-12-01T10:30:15Z"
+    assert timeutil.parse_iso("2026-12-01T18:30:15+08:00") == datetime(2026, 12, 1, 10, 30, 15)
+    assert timeutil.parse_iso("2026-12-01T18:30:15+0800") == datetime(2026, 12, 1, 10, 30, 15)
+    assert timeutil.parse_iso("bad") is None
+    assert timeutil.parse_iso(None) is None
+    assert timeutil.is_date_str("2026-12-01")
+    assert not timeutil.is_date_str("2026-13-01")
+    assert not timeutil.is_date_str("2026-12-1")
+    assert timeutil.validate_timezone("Asia/Shanghai") == "Asia/Shanghai"
+    with pytest.raises(ValueError):
+        timeutil.validate_timezone("No/Zone")
+    start, end = timeutil.date_to_utc_bounds("2026-12-01", "Asia/Shanghai")
+    assert start == datetime(2026, 11, 30, 16, 0, 0)
+    assert end == datetime(2026, 12, 1, 16, 0, 0)
+    assert timeutil.local_date_str(datetime(2026, 12, 1, 16, 30), "Asia/Shanghai") == "2026-12-02"
+    assert timeutil.local_date_str(None, "Asia/Shanghai", fallback=datetime(2026, 12, 1, 1, 0)) == "2026-12-01"
+    assert timeutil.local_date_str(None, "Asia/Shanghai") is None
+    assert timeutil.get_zone("UTC").key == "UTC"
+
+
+def test_version_utilities() -> None:
+    assert github.canon("v1.2.3") == "1.2.3"
+    assert github.canon("V2.0.0") == "2.0.0"
+    assert github.extract_version("v1.2.3") == "v1.2.3"
+    assert github.extract_version("dsh-2.0.0-rc.1") == "2.0.0-rc.1"
+    assert github.extract_version("release 3.1.4") == "3.1.4"
+    assert github.extract_version("no version") is None
+    assert github.extract_version("") is None
+    assert github.is_prerelease_version("1.0.0-rc.1") is True
+    assert github.is_prerelease_version("1.0.0-beta") is True
+    assert github.is_prerelease_version("1.0.0") is False
+    assert github.ver_key("v1.10.0") > github.ver_key("v1.9.0")
+    assert github.ver_key("v2.0.0") > github.ver_key("v2.0.0-rc.1")
+    assert github.ver_key("v1.0.0") > github.ver_key("v1.0.0-beta.1")
+    assert github.ver_key("garbage")[0] == 0
+    assert github.strip_html("<h1>Hi</h1><p>There &amp; <b>bold</b></p><script>x()</script>") == "### Hi\nThere & bold"
+    assert github.strip_html("") == ""
+
+
+def test_parse_github_url() -> None:
+    assert parse_github_url("https://github.com/acme/app") == ("acme", "app", "https://github.com/acme/app")
+    assert parse_github_url("https://github.com/acme/app/") == ("acme", "app", "https://github.com/acme/app")
+    assert parse_github_url("https://github.com/acme/app.git") == ("acme", "app", "https://github.com/acme/app")
+    assert parse_github_url("https://github.com/acme/app.git/") == ("acme", "app", "https://github.com/acme/app")
+    assert parse_github_url("https://github.com/Acme/My.Repo_1") == (
+        "Acme",
+        "My.Repo_1",
+        "https://github.com/Acme/My.Repo_1",
+    )
+    for bad in (
+        "",
+        "http://github.com/acme/app",
+        "https://github.com/acme",
+        "https://github.com/acme/app/x",
+        "https://github.com/acme/app?x=1",
+        "https://github.com/acme/app#frag",
+        "https://user@github.com/acme/app",
+        "https://github.com/-bad/app",
+        "https://github.com/acme/..",
+        "not a url",
+        None,
+    ):
+        with pytest.raises(AppError) as info:
+            parse_github_url(bad)
+        assert info.value.code == "VALIDATION_ERROR"
+
+
+def test_parse_atom_feed_and_changelog() -> None:
+    atom = (
+        '<feed xmlns="http://www.w3.org/2005/Atom">'
+        "<entry><title>Release v1.1.0</title>"
+        '<link rel="alternate" href="https://github.com/acme/app/releases/tag/v1.1.0"/>'
+        "<updated>2026-12-02T10:00:00Z</updated>"
+        '<content type="html">&lt;p&gt;Fixed &lt;b&gt;bold&lt;/b&gt;&lt;/p&gt;</content></entry>'
+        "<entry><title>v1.0.0</title>"
+        '<link href="https://github.com/acme/app/releases/tag/v1.0.0"/>'
+        "<published>2026-12-01T10:00:00Z</published>"
+        '<content type="html">&lt;ul&gt;&lt;li&gt;Init&lt;/li&gt;&lt;/ul&gt;</content></entry>'
+        "</feed>"
+    ).encode()
+    versions = github.parse_atom_feed(atom, web_base="https://github.com", owner="acme", repo="app", max_body_chars=40000)
+    assert [v.version for v in versions] == ["v1.1.0", "v1.0.0"]
+    assert versions[0].raw_body == "Fixed bold"
+    assert versions[0].body_source == "atom"
+    assert versions[0].published_at == datetime(2026, 12, 2, 10, 0, 0)
+    assert versions[1].raw_body == "- Init"
+    # 正文超限截断
+    truncated = github.parse_atom_feed(
+        atom, web_base="https://github.com", owner="acme", repo="app", max_body_chars=5
+    )
+    assert "正文过长已截断" in truncated[0].raw_body
+
+    changelog = (
+        "# Changelog\n\n"
+        "## v2.0.0 · 2026-12-05\n"
+        "- **功能**：新增导出\n"
+        "发布页：https://github.com/acme/app/releases/tag/v2.0.0\n\n"
+        "## 未发布\nnot a version\n\n"
+        "## v1.0.0 · 2026-12-01\n"
+        "- init\n"
+    )
+    parsed = github.parse_changelog_text(
+        changelog,
+        web_base="https://github.com",
+        owner="acme",
+        repo="app",
+        tz_name="Asia/Shanghai",
+        max_body_chars=40000,
+    )
+    assert [v.version for v in parsed] == ["v2.0.0", "v1.0.0"]
+    assert parsed[0].body_source == "changelog"
+    assert "新增导出" in parsed[0].raw_body
+    assert parsed[0].source_url == "https://github.com/acme/app/releases/tag/v2.0.0"
+    assert parsed[0].published_at == datetime(2026, 12, 4, 16, 0, 0)
+    assert parsed[1].source_url == "https://github.com/acme/app/releases/tag/v1.0.0"
+
+
+def test_fetcher_helpers() -> None:
+    now = datetime(2026, 12, 1, 12, 0, 0)
+    nxt = fetcher.compute_next_check(now, 60, 0)
+    assert nxt == now + timedelta(minutes=60)
+    jittered = fetcher.compute_next_check(now, 60, 10, rng=random.Random(1))
+    assert now + timedelta(minutes=54) <= jittered <= now + timedelta(minutes=66)
+    assert fetcher.compute_next_check(now, 0, 0) >= now + timedelta(seconds=60)
+    from types import SimpleNamespace
+
+    assert fetcher.effective_interval_minutes(SimpleNamespace(interval_minutes=None), {"repo_check_interval_minutes": 30}) == 30
+    assert fetcher.effective_interval_minutes(SimpleNamespace(interval_minutes=15), {"repo_check_interval_minutes": 30}) == 15
+    assert fetcher.hash_body("") is None
+    assert fetcher.hash_body("  ") is None
+    assert len(fetcher.hash_body("body")) == 64
+
+
+def test_llm_base_url_validation() -> None:
+    assert validate_llm_base_url("https://api.openai.com/v1") == "https://api.openai.com/v1"
+    assert validate_llm_base_url("https://api.openai.com/v1/") == "https://api.openai.com/v1"
+    with pytest.raises(ValueError):
+        validate_llm_base_url("http://api.openai.com/v1")
+    with pytest.raises(ValueError):
+        validate_llm_base_url("https://127.0.0.1/v1")
+    with pytest.raises(ValueError):
+        validate_llm_base_url("https://localhost/v1")
+    with pytest.raises(ValueError):
+        validate_llm_base_url("https://api.openai.com/v1?x=1")
+    assert validate_llm_base_url("http://127.0.0.1:9000/v1", allow_private=True) == "http://127.0.0.1:9000/v1"
+
+
+def test_audit_schema_parse_and_render() -> None:
+    good = {
+        "no_user_visible_changes": False,
+        "confidence": "medium",
+        "risk": {"breaking": False, "security": True, "major": False},
+        "items": [
+            {"category": "安全", "text_zh": "修复了登录绕过", "evidence": "Fix auth bypass"},
+            {"category": "功能", "text_zh": "新增离线缓存"},
+        ],
+        "notes": "备注",
+    }
+    result = parse_audit_result(json.dumps(good, ensure_ascii=False))
+    assert result.confidence == "medium"
+    assert result.high_risk is True
+    assert result.risk_dict() == {"breaking": False, "security": True, "major": False}
+    md = render_draft_md(result, version="v1.0.0", date_str="2026-12-01", source_url="https://x/y")
+    assert md == (
+        "## v1.0.0 · 2026-12-01\n\n"
+        "- **安全**：修复了登录绕过\n"
+        "- **功能**：新增离线缓存\n\n"
+        "发布页：https://x/y\n"
+    )
+    no_changes = parse_audit_result(
+        json.dumps(
+            {
+                "no_user_visible_changes": True,
+                "confidence": "high",
+                "risk": {},
+                "items": [],
+                "notes": "",
+            }
+        )
+    )
+    assert no_changes.high_risk is False
+    assert "无明显用户可见变更" in render_draft_md(no_changes, version="v2", date_str="2026-12-02", source_url=None)
+    # 代码块 / 前后文本包裹
+    assert extract_json_object('prefix ```json\n{"a": 1}\n``` suffix') == {"a": 1}
+    assert extract_json_object('好的：{"a": {"b": 2}} 完') == {"a": {"b": 2}}
+    with pytest.raises(ValueError):
+        extract_json_object("no json here")
+    for bad in (
+        "not json",
+        json.dumps({**good, "items": [{"category": "其他", "text_zh": ""}]}),
+        json.dumps({**good, "items": [{"category": "错误分类", "text_zh": "x"}]}),
+        json.dumps({**good, "confidence": "maybe"}),
+        json.dumps({**good, "no_user_visible_changes": False, "items": []}),
+        json.dumps({**good, "items": "not a list"}),
+    ):
+        with pytest.raises(ValueError):
+            parse_audit_result(bad)
+    cached = parse_cached_result(json.dumps(good, ensure_ascii=False))
+    assert cached.risk_dict() == result.risk_dict()
+    with pytest.raises(ValueError):
+        parse_cached_result("{}")
+
+
+def test_migrations_and_fts(tmp_path: Path) -> None:
+    engine = create_engine_for(tmp_path / "data")
+    try:
+        assert current_version(engine) == 0
+        applied = apply_migrations(engine)
+        assert applied == [1, 2]
+        assert current_version(engine) == latest_version() == 2
+        assert apply_migrations(engine) == []
+        # FTS5 trigram 可用
+        from sqlalchemy import text
+
+        with engine.begin() as conn:
+            conn.execute(
+                text(
+                    "INSERT INTO search_fts (rowid, release_id, repo_id, repo, version, text) "
+                    "VALUES (1, 1, 1, 'repo', 'v1', '支持离线缓存 offline cache')"
+                )
+            )
+            found = conn.execute(
+                text("SELECT COUNT(*) FROM search_fts WHERE search_fts MATCH :m"),
+                {"m": '"离线缓" AND "offline"'},
+            ).scalar()
+            assert found == 1
+    finally:
+        engine.dispose()
+
+
+def test_logging_redaction_and_file(tmp_path: Path) -> None:
+    unique = "very-secret-value-khva-29183"
+    register_secret(unique)
+    assert unique not in REDACTOR.redact(f"value={unique} end")
+    register_secret("short")
+    assert "short" not in REDACTOR.redact("this is a short text")
+    log_dir = tmp_path / "logs"
+    setup_logging("INFO", log_dir)
+    logger = logging.getLogger("grw.test")
+    logger.info("测试日志 %s", unique)
+    for handler in logging.getLogger("grw").handlers:
+        handler.flush()
+    log_file = log_dir / "app.log"
+    assert log_file.is_file()
+    content = log_file.read_text(encoding="utf-8")
+    assert unique not in content
+    assert "测试日志" in content
+
+
+def test_settings_specs_consistency() -> None:
+    assert len(SETTING_KEYS) == 40
+    assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
+    assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
+    assert "llm_api_key" not in DEFAULT_VALUES
+    assert "github_oauth_client_secret" not in DEFAULT_VALUES
+    assert DEFAULT_VALUES["timezone"] == "Asia/Shanghai"
+    assert DEFAULT_VALUES["session_days"] == 30 and DEFAULT_VALUES["session_max_days"] == 90
+    assert DEFAULT_VALUES["llm_auto_audit"] is True
+
+
+def test_search_index_text() -> None:
+    text = search.build_index_text("Repo", "v1.0.0", "raw body", "draft md", "final md")
+    assert text.split("\n") == ["Repo", "v1.0.0", "raw body", "draft md", "final md"]
+    assert search.build_index_text("Repo", "v1", None, None, None) == "Repo\nv1"
+    assert search._escape_like("100%_a\\b") == "100\\%\\_a\\\\b"
+    plain = search._make_plain_snippet("<p>Hello <b>world</b> tag</p>", ["world"])
+    assert "world" in plain and "<b>" not in plain
+    snippet = search._make_plain_snippet("a" * 500 + " needle " + "b" * 500, ["needle"])
+    assert "needle" in snippet
+    assert snippet.startswith("……") and snippet.endswith("……")
+    assert search._clean_snippet(None, ["x"], "full text x here") == "full text x here"
+
+
+def test_app_settings_defaults(monkeypatch, tmp_path: Path) -> None:
+    for key in list(__import__("os").environ):
+        if key.startswith("APP_") or key == "FRONTEND_DIST":
+            monkeypatch.delenv(key, raising=False)
+    monkeypatch.setenv("APP_DATA_DIR", str(tmp_path / "d"))
+    settings = AppSettings.from_env()
+    assert settings.host == "0.0.0.0" and settings.port == 8000
+    assert settings.data_dir == tmp_path / "d"
+    assert settings.timezone == "Asia/Shanghai"
+    assert settings.admin_password is None and settings.admin_password_hash is None
+    assert settings.admin_password_file == tmp_path / "d" / "admin_password"
+    assert settings.totp_file == tmp_path / "d" / "totp_secret"
+    assert settings.start_scheduler is True and settings.allow_private_llm is False
+    assert settings.seed_settings["timezone"] == "Asia/Shanghai"
+    # 关闭调度器环境变量
+    monkeypatch.setenv("APP_DISABLE_SCHEDULER", "1")
+    monkeypatch.setenv("APP_ALLOW_PRIVATE_LLM_NETWORK", "true")
+    settings2 = AppSettings.from_env()
+    assert settings2.start_scheduler is False
+    assert settings2.allow_private_llm is True

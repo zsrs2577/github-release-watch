@@ -1,0 +1,710 @@
+"""LLM 审核：OpenAI 兼容 chat completions、校验重试、缓存、预算与成本核算。"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import time
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any
+
+import httpx
+from sqlalchemy import func, select
+from sqlalchemy.orm import Session
+
+from ..core.errors import AppError, validation_error
+from ..core.logging import REDACTOR, get_logger
+from ..core.settings_specs import SETTING_SPECS
+from ..core.timeutil import local_date_str, to_iso, utcnow
+from ..db.models import Audit, Job, LlmCache, LlmCall, Release, Repo
+from ..prompts.audit_v1 import (
+    PROMPT_VERSION,
+    SCHEMA_VERSION,
+    SYSTEM_PROMPT,
+    build_user_prompt,
+)
+from ..schemas.audit import (
+    AuditResult,
+    parse_audit_result,
+    parse_cached_result,
+    render_draft_md,
+)
+from . import jobs, search, secrets as secrets_service, settings as settings_service
+from .settings import parse_value, validate_llm_base_url
+
+logger = get_logger("llm")
+
+
+class LLMError(Exception):
+    """LLM 相关错误基类。"""
+
+
+class LLMNotConfigured(LLMError):
+    """LLM 未配置完整。"""
+
+
+class LLMConfigError(LLMError):
+    """LLM 配置非法（如 base_url 不合法）。"""
+
+
+class LLMBudgetExhausted(LLMError):
+    """最近 24 小时 token 预算已用尽。"""
+
+
+class LLMUpstreamError(LLMError):
+    """上游调用失败（可重试）。"""
+
+
+class AuditValidationError(LLMError):
+    """模型输出 JSON 校验失败（含一次重试后仍失败）。"""
+
+
+@dataclass
+class LLMConfig:
+    base_url: str
+    api_key: str
+    model: str
+    temperature: float
+    timeout_seconds: int
+    max_output_tokens: int
+    max_input_chars: int
+    retries: int
+    auto_audit: bool
+    daily_token_budget: int
+    price_input_per_million: float
+    price_output_per_million: float
+    proxy: str
+    allow_private: bool = False
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.base_url and self.model and self.api_key)
+
+
+@dataclass
+class LLMResponse:
+    content: str
+    prompt_tokens: int
+    completion_tokens: int
+    total_tokens: int
+    cost_usd: float
+    latency_ms: int
+    model: str
+
+
+def _sanitize(value: Any, limit: int = 300) -> str:
+    text = str(value or "").replace("\r", " ").replace("\n", " ")
+    text = " ".join(text.split())
+    text = REDACTOR.redact(text)
+    if len(text) > limit:
+        text = text[: limit - 1] + "…"
+    return text
+
+
+def compute_cost(cfg: LLMConfig, prompt_tokens: int, completion_tokens: int) -> float:
+    cost = (prompt_tokens / 1_000_000.0) * float(cfg.price_input_per_million or 0.0)
+    cost += (completion_tokens / 1_000_000.0) * float(cfg.price_output_per_million or 0.0)
+    return round(cost, 8)
+
+
+def tokens_used_last_24h(db: Session) -> int:
+    since = utcnow() - timedelta(hours=24)
+    total = db.execute(
+        select(func.coalesce(func.sum(LlmCall.prompt_tokens + LlmCall.completion_tokens), 0)).where(
+            LlmCall.ts >= since
+        )
+    ).scalar()
+    return int(total or 0)
+
+
+def budget_exhausted(db: Session) -> bool:
+    budget = int(settings_service.get_setting(db, "llm_daily_token_budget") or 0)
+    if budget <= 0:
+        return False
+    return tokens_used_last_24h(db) >= budget
+
+
+def build_llm_config(db: Session, runtime: Any, overrides: dict[str, Any] | None = None) -> LLMConfig:
+    """读取当前 LLM 配置（可带测试覆盖项）。"""
+
+    values = settings_service.get_effective_values(db)
+    allow_private = bool(runtime.config.allow_private_llm)
+    stored_key = secrets_service.get_secret_value(db, runtime, "llm_api_key")
+    overrides = overrides or {}
+
+    def override_value(key: str, setting_key: str, *, allow_empty: bool = False) -> Any:
+        if key not in overrides or overrides[key] is None:
+            return values[setting_key]
+        raw = overrides[key]
+        if isinstance(raw, str) and raw.strip() == "" and not allow_empty:
+            return values[setting_key]
+        spec = SETTING_SPECS[setting_key]
+        try:
+            return parse_value(spec, raw, allow_private_llm=allow_private)
+        except (ValueError, TypeError) as exc:
+            raise validation_error(f"{key} 校验失败：{exc}") from None
+
+    base_url = override_value("base_url", "llm_base_url")
+    model = override_value("model", "llm_model")
+    temperature = override_value("temperature", "llm_temperature")
+    timeout_seconds = override_value("timeout_seconds", "llm_timeout_seconds")
+    max_output_tokens = override_value("max_output_tokens", "llm_max_output_tokens")
+    if "proxy" in overrides and overrides["proxy"] is not None:
+        try:
+            proxy = parse_value(SETTING_SPECS["llm_proxy"], overrides["proxy"], allow_private_llm=allow_private)
+        except (ValueError, TypeError) as exc:
+            raise validation_error(f"proxy 校验失败：{exc}") from None
+    else:
+        proxy = values["llm_proxy"]
+    if "api_key" in overrides and overrides["api_key"] is not None:
+        raw_key = overrides["api_key"]
+        if not isinstance(raw_key, str):
+            raise validation_error("api_key 必须是字符串")
+        api_key = raw_key.strip() or (stored_key or "")
+    else:
+        api_key = stored_key or ""
+    try:
+        base_url = validate_llm_base_url(base_url, allow_private=allow_private)
+    except ValueError as exc:
+        raise LLMConfigError(str(exc)) from None
+    return LLMConfig(
+        base_url=base_url,
+        api_key=api_key,
+        model=model,
+        temperature=float(temperature),
+        timeout_seconds=int(timeout_seconds),
+        max_output_tokens=int(max_output_tokens),
+        max_input_chars=int(values["llm_max_input_chars"]),
+        retries=int(values["llm_retries"]),
+        auto_audit=bool(values["llm_auto_audit"]),
+        daily_token_budget=int(values["llm_daily_token_budget"]),
+        price_input_per_million=float(values["llm_price_input_per_million"]),
+        price_output_per_million=float(values["llm_price_output_per_million"]),
+        proxy=proxy,
+        allow_private=allow_private,
+    )
+
+
+def _log_call(
+    db: Session,
+    *,
+    purpose: str,
+    release_id: int | None,
+    model: str | None,
+    prompt_version: str | None,
+    prompt_tokens: int,
+    completion_tokens: int,
+    cost_usd: float,
+    duration_ms: int,
+    status: str,
+    error: str | None,
+) -> None:
+    db.add(
+        LlmCall(
+            ts=utcnow(),
+            purpose=purpose,
+            release_id=release_id,
+            model=model,
+            prompt_version=prompt_version,
+            prompt_tokens=int(prompt_tokens or 0),
+            completion_tokens=int(completion_tokens or 0),
+            cost_usd=float(cost_usd or 0.0),
+            duration_ms=int(duration_ms or 0),
+            status=status,
+            error=error,
+        )
+    )
+    db.commit()
+
+
+def chat_completion(
+    db: Session,
+    runtime: Any,
+    cfg: LLMConfig,
+    messages: list[dict[str, str]],
+    *,
+    purpose: str,
+    release_id: int | None,
+    prompt_version: str | None,
+    max_tokens: int | None = None,
+    retries: int | None = None,
+) -> LLMResponse:
+    """调用 OpenAI 兼容 ``POST {base_url}/chat/completions``，有限重试并记录 llm_calls。"""
+
+    if not cfg.configured:
+        raise LLMNotConfigured("LLM 未配置完整（需要 base_url、model 与 api_key）")
+    if runtime.config.allow_private_llm:
+        try:
+            validate_llm_base_url(cfg.base_url, allow_private=True)
+        except ValueError as exc:
+            raise LLMConfigError(str(exc)) from None
+    else:
+        try:
+            validate_llm_base_url(cfg.base_url, allow_private=False)
+        except ValueError as exc:
+            raise LLMConfigError(str(exc)) from None
+
+    url = cfg.base_url.rstrip("/") + "/chat/completions"
+    payload = {
+        "model": cfg.model,
+        "messages": messages,
+        "temperature": cfg.temperature,
+        "max_tokens": int(max_tokens or cfg.max_output_tokens),
+    }
+    headers = {
+        "Authorization": f"Bearer {cfg.api_key}",
+        "Content-Type": "application/json",
+        "Accept": "application/json",
+        "User-Agent": "github-release-watch/0.1",
+    }
+    attempts = 1 + max(0, int(cfg.retries if retries is None else retries))
+    client_kwargs: dict[str, Any] = {
+        "timeout": httpx.Timeout(float(cfg.timeout_seconds)),
+        "follow_redirects": False,
+    }
+    transport = getattr(runtime.config, "llm_transport", None)
+    if transport is not None:
+        client_kwargs["transport"] = transport
+    elif cfg.proxy:
+        client_kwargs["proxy"] = cfg.proxy
+
+    last_error = "LLM 请求失败"
+    with httpx.Client(**client_kwargs) as client:
+        for attempt in range(attempts):
+            started = time.monotonic()
+            try:
+                response = client.post(url, json=payload, headers=headers)
+            except httpx.TimeoutException as exc:
+                last_error = _sanitize(f"LLM 请求超时: {exc}")
+                _log_call(
+                    db,
+                    purpose=purpose,
+                    release_id=release_id,
+                    model=cfg.model,
+                    prompt_version=prompt_version,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status="error",
+                    error=last_error,
+                )
+                if attempt + 1 < attempts:
+                    continue
+                raise LLMUpstreamError(last_error) from exc
+            except httpx.HTTPError as exc:
+                last_error = _sanitize(f"LLM 网络错误: {exc}")
+                _log_call(
+                    db,
+                    purpose=purpose,
+                    release_id=release_id,
+                    model=cfg.model,
+                    prompt_version=prompt_version,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=int((time.monotonic() - started) * 1000),
+                    status="error",
+                    error=last_error,
+                )
+                if attempt + 1 < attempts:
+                    continue
+                raise LLMUpstreamError(last_error) from exc
+            duration_ms = int((time.monotonic() - started) * 1000)
+            if not (200 <= response.status_code < 300):
+                preview = _sanitize(response.text, limit=180)
+                last_error = f"LLM 上游错误 HTTP {response.status_code}" + (f": {preview}" if preview else "")
+                _log_call(
+                    db,
+                    purpose=purpose,
+                    release_id=release_id,
+                    model=cfg.model,
+                    prompt_version=prompt_version,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=duration_ms,
+                    status="error",
+                    error=last_error,
+                )
+                retryable = response.status_code == 429 or 500 <= response.status_code < 600
+                if retryable and attempt + 1 < attempts:
+                    delay = 0.0
+                    header = response.headers.get("retry-after")
+                    if header:
+                        try:
+                            delay = max(0.0, min(float(header), 1.0))
+                        except ValueError:
+                            delay = 0.0
+                    if delay:
+                        time.sleep(delay)
+                    continue
+                raise LLMUpstreamError(last_error)
+            try:
+                data = response.json()
+                content = data["choices"][0]["message"]["content"]
+            except (ValueError, KeyError, IndexError, TypeError) as exc:
+                last_error = "LLM 响应格式异常（缺少 choices[0].message.content）"
+                _log_call(
+                    db,
+                    purpose=purpose,
+                    release_id=release_id,
+                    model=cfg.model,
+                    prompt_version=prompt_version,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=duration_ms,
+                    status="error",
+                    error=last_error,
+                )
+                if attempt + 1 < attempts:
+                    continue
+                raise LLMUpstreamError(last_error) from exc
+            if not isinstance(content, str) or not content.strip():
+                last_error = "LLM 响应内容为空"
+                _log_call(
+                    db,
+                    purpose=purpose,
+                    release_id=release_id,
+                    model=cfg.model,
+                    prompt_version=prompt_version,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=duration_ms,
+                    status="error",
+                    error=last_error,
+                )
+                if attempt + 1 < attempts:
+                    continue
+                raise LLMUpstreamError(last_error)
+            usage = data.get("usage") if isinstance(data, dict) else None
+            usage = usage if isinstance(usage, dict) else {}
+            try:
+                prompt_tokens = int(usage.get("prompt_tokens") or 0)
+                completion_tokens = int(usage.get("completion_tokens") or 0)
+            except (TypeError, ValueError):
+                prompt_tokens = completion_tokens = 0
+            prompt_tokens = max(0, prompt_tokens)
+            completion_tokens = max(0, completion_tokens)
+            total_tokens = int(usage.get("total_tokens") or (prompt_tokens + completion_tokens))
+            cost = compute_cost(cfg, prompt_tokens, completion_tokens)
+            _log_call(
+                db,
+                purpose=purpose,
+                release_id=release_id,
+                model=cfg.model,
+                prompt_version=prompt_version,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                cost_usd=cost,
+                duration_ms=duration_ms,
+                status="success",
+                error=None,
+            )
+            return LLMResponse(
+                content=content,
+                prompt_tokens=prompt_tokens,
+                completion_tokens=completion_tokens,
+                total_tokens=total_tokens,
+                cost_usd=cost,
+                latency_ms=duration_ms,
+                model=str(data.get("model") or cfg.model),
+            )
+    raise LLMUpstreamError(last_error)
+
+
+def truncate_body(body: str, max_chars: int) -> str:
+    if len(body) <= max_chars:
+        return body
+    return body[:max_chars] + "\n\n…（原文过长已截断）"
+
+
+def audit_cache_key(cfg: LLMConfig, body: str) -> str:
+    input_hash = hashlib.sha256(body.encode("utf-8")).hexdigest()
+    material = f"{PROMPT_VERSION}|{cfg.model}|{input_hash}|{SCHEMA_VERSION}"
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _apply_result(
+    db: Session,
+    audit: Audit,
+    result: AuditResult,
+    *,
+    release: Release,
+    model: str,
+    tokens_in: int,
+    tokens_out: int,
+    cost_usd: float,
+    date_str: str,
+) -> None:
+    now = utcnow()
+    risk = result.risk_dict()
+    audit.prompt_version = PROMPT_VERSION
+    audit.model = model
+    audit.draft_json = json.dumps(result.model_dump(), ensure_ascii=False)
+    audit.draft_md = render_draft_md(
+        result, version=release.version, date_str=date_str, source_url=release.source_url
+    )
+    audit.final_md = None
+    audit.status = "draft"
+    audit.confidence = result.confidence
+    audit.high_risk = any(risk.values())
+    audit.risk_flags_json = json.dumps(risk, ensure_ascii=False)
+    audit.tokens_in = int(tokens_in or 0)
+    audit.tokens_out = int(tokens_out or 0)
+    audit.cost_usd = float(cost_usd or 0.0)
+    audit.error = None
+    audit.review_note = None
+    audit.reviewed_at = None
+    audit.updated_at = now
+    if audit.created_at is None:  # pragma: no cover
+        audit.created_at = now
+    db.flush()
+
+
+def audit_release(
+    db: Session,
+    runtime: Any,
+    release: Release,
+    repo: Repo | None,
+    audit: Audit,
+) -> AuditResult:
+    """对单个版本执行 LLM 审核并更新 audits；缓存命中不计费。"""
+
+    cfg = build_llm_config(db, runtime)
+    if not cfg.configured:
+        raise LLMNotConfigured("LLM 未配置完整")
+    raw_body = release.raw_body or ""
+    body = truncate_body(raw_body, cfg.max_input_chars)
+    tz_name = str(settings_service.get_setting(db, "timezone"))
+    date_str = local_date_str(release.published_at, tz_name, fallback=release.fetched_at) or ""
+    repo_full_name = f"{repo.owner}/{repo.repo}" if repo is not None else ""
+    cache_key = audit_cache_key(cfg, body)
+
+    cached = db.get(LlmCache, cache_key)
+    if cached is not None:
+        try:
+            cached_result = parse_cached_result(cached.response_json)
+        except (ValueError, Exception):  # noqa: BLE001 - 缓存损坏时丢弃重建
+            db.delete(cached)
+            db.flush()
+        else:
+            _log_call(
+                db,
+                purpose="audit",
+                release_id=release.id,
+                model=cfg.model,
+                prompt_version=PROMPT_VERSION,
+                prompt_tokens=0,
+                completion_tokens=0,
+                cost_usd=0.0,
+                duration_ms=0,
+                status="cached",
+                error=None,
+            )
+            _apply_result(
+                db,
+                audit,
+                cached_result,
+                release=release,
+                model=cfg.model,
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=0.0,
+                date_str=date_str,
+            )
+            return cached_result
+
+    messages = [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": build_user_prompt(
+                repo_full_name=repo_full_name,
+                version=release.version,
+                published_at=to_iso(release.published_at),
+                is_prerelease=bool(release.is_prerelease),
+                body=body,
+            ),
+        },
+    ]
+    total_in = 0
+    total_out = 0
+    total_cost = 0.0
+    result: AuditResult | None = None
+    last_validation_error = ""
+    for validation_attempt in range(2):
+        response = chat_completion(
+            db,
+            runtime,
+            cfg,
+            messages,
+            purpose="audit",
+            release_id=release.id,
+            prompt_version=PROMPT_VERSION,
+            retries=cfg.retries,
+        )
+        total_in += response.prompt_tokens
+        total_out += response.completion_tokens
+        total_cost += response.cost_usd
+        try:
+            result = parse_audit_result(response.content)
+        except ValueError as exc:
+            last_validation_error = _sanitize(exc, 220)
+            logger.warning("版本 %s 审核输出校验失败（第 %d 次）：%s", release.version, validation_attempt + 1, last_validation_error)
+            if validation_attempt == 0:
+                messages = messages + [
+                    {"role": "assistant", "content": response.content[:4000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"上一次输出无法通过 JSON/schema 校验：{last_validation_error}。"
+                            "请只输出一个符合 system 中 schema 的 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。"
+                        ),
+                    },
+                ]
+                continue
+            total_cost = round(total_cost, 8)
+            raise AuditValidationError(f"LLM 输出校验失败：{last_validation_error}") from None
+        break
+    assert result is not None
+    total_cost = round(total_cost, 8)
+    cache_row = db.get(LlmCache, cache_key)
+    encoded = json.dumps(result.model_dump(), ensure_ascii=False)
+    if cache_row is None:
+        db.add(LlmCache(key=cache_key, response_json=encoded, created_at=utcnow()))
+    else:
+        cache_row.response_json = encoded
+        cache_row.created_at = utcnow()
+    _apply_result(
+        db,
+        audit,
+        result,
+        release=release,
+        model=cfg.model,
+        tokens_in=total_in,
+        tokens_out=total_out,
+        cost_usd=total_cost,
+        date_str=date_str,
+    )
+    return result
+
+
+def test_connection(db: Session, runtime: Any, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
+    """用当前或覆盖配置测试 chat completions。"""
+
+    cfg = build_llm_config(db, runtime, overrides)
+    if not cfg.configured:
+        raise AppError(409, "LLM_NOT_CONFIGURED", "LLM 未配置完整（需要 base_url、model 与 api_key）")
+    messages = [{"role": "user", "content": "这是一次连通性测试，请只回复：OK"}]
+    try:
+        response = chat_completion(
+            db,
+            runtime,
+            cfg,
+            messages,
+            purpose="test",
+            release_id=None,
+            prompt_version=None,
+            max_tokens=min(cfg.max_output_tokens, 512),
+            retries=0,
+        )
+    except LLMUpstreamError as exc:
+        raise AppError(502, "UPSTREAM_ERROR", _sanitize(str(exc), 300)) from None
+    except (LLMConfigError, LLMNotConfigured) as exc:
+        raise AppError(409, "LLM_NOT_CONFIGURED", _sanitize(str(exc), 300)) from None
+    return {
+        "ok": True,
+        "model": cfg.model,
+        "latency_ms": response.latency_ms,
+        "reply": response.content[:1000],
+        "usage": {
+            "prompt_tokens": response.prompt_tokens,
+            "completion_tokens": response.completion_tokens,
+            "total_tokens": response.total_tokens,
+        },
+    }
+
+
+def ensure_audit_row(db: Session, runtime: Any, release_id: int) -> Audit:
+    audit = db.execute(select(Audit).where(Audit.release_id == release_id)).scalars().first()
+    if audit is not None:
+        return audit
+    now = utcnow()
+    model_name = settings_service.get_setting(db, "llm_model") or None
+    audit = Audit(
+        release_id=release_id,
+        prompt_version=PROMPT_VERSION,
+        model=model_name,
+        draft_json=None,
+        draft_md=None,
+        final_md=None,
+        status="draft",
+        confidence=None,
+        high_risk=False,
+        risk_flags_json=json.dumps({"breaking": False, "security": False, "major": False}),
+        tokens_in=0,
+        tokens_out=0,
+        cost_usd=0.0,
+        error=None,
+        review_note=None,
+        reviewed_at=None,
+        created_at=now,
+        updated_at=now,
+    )
+    db.add(audit)
+    db.flush()
+    return audit
+
+
+def mark_audit_failed(db: Session, runtime: Any, release_id: int, error_message: str) -> Audit | None:
+    """任务最终失败：标记 audits.status=failed 并写 error。"""
+
+    release = db.get(Release, release_id)
+    if release is None:
+        return None
+    audit = ensure_audit_row(db, runtime, release_id)
+    audit.status = "failed"
+    audit.error = _sanitize(error_message, 500)
+    audit.updated_at = utcnow()
+    if not audit.prompt_version:
+        audit.prompt_version = PROMPT_VERSION
+    if not audit.model:
+        audit.model = settings_service.get_setting(db, "llm_model") or None
+    search.reindex_release(db, release_id)
+    db.flush()
+    return audit
+
+
+def execute_audit_job(runtime: Any, job_id: int) -> None:
+    """执行已领取的 audit_release 任务；异常交由调度器统一处理重试/失败。"""
+
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        if job is None or job.status != "running":
+            return
+        payload = jobs.get_job_payload(job)
+        release = db.get(Release, payload.get("release_id")) if payload.get("release_id") is not None else None
+        if release is None:
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        audit = ensure_audit_row(db, runtime, release.id)
+        db.flush()
+        cfg = build_llm_config(db, runtime)
+        if not cfg.configured:
+            raise LLMNotConfigured("LLM 未配置完整")
+        if budget_exhausted(db):
+            raise LLMBudgetExhausted("LLM 每日 token 预算已用尽")
+        repo = db.get(Repo, release.repo_id)
+        audit_release(db, runtime, release, repo, audit)
+        search.reindex_release(db, release.id)
+        job.status = "done"
+        job.leased_until = None
+        job.last_error = None
+        job.updated_at = utcnow()
+        db.flush()

@@ -1,0 +1,147 @@
+# 版本更新文件
+
+当前版本：**0.1.3**（dev-dev 分支，本地开发步进）
+
+> 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
+> Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
+> `main`-`dev`-`dev-dev` 分支模型），并按本项目「backend/ + frontend/ + deploy/」
+> 的分目录布局做了路径适配。
+> **版本号以 `backend/pyproject.toml` 为唯一硬编码来源**，本文件、`backend/uv.lock`
+> 与 `frontend/package.json` 跟随同步。
+
+## 分支规则（版本号三位 x.y.z ↔ 分支）
+
+| 分支 | 归属 | 版本号位 | 说明 |
+|---|---|---|---|
+| `main` | 远端 | `X.0.0` | 主版本，里程碑发布（v1.0.0 为第一个正式版）；当前停留于初始脚手架提交 |
+| `dev` | 远端 | `X.Y.0` | 次版本，**只做对 `dev-dev` 的合并与版本提升**，不做实际修改 |
+| `dev-dev` | **仅本地** | `X.Y.Z` | 修订/开发步进，**唯一活跃开发分支**，每个提交递增 Z；**不上云** |
+
+> **当前状态（2026-12-17）**：`main`、`dev`、`dev-dev` 均已在本地创建；`main` / `dev` 停留于
+> 初始脚手架提交 `ecf7f1c`，`dev-dev` 在 `0.1.0` 初始化后按用户修订进入 `0.1.x` 实现（当前版本见顶部）。
+> 按规则，`dev` / `dev-dev` 均未推送远端；推送 `main` / `dev` 须经用户确认。
+
+> ⚠️ 任何 git 提交/推送之前，**必须先在 git 操作前同步更新本文件及下方所有涉及版本号的文件**。
+
+## 分支职责
+
+- **`dev-dev` 是唯一活跃开发分支** —— 所有实际修改（源码、依赖、测试、文档、版本号文件）
+  都在 `dev-dev` 进行，稳定后合并回 `dev`。
+- **`dev` 只做合并，不做实际修改** —— 只承载「`dev-dev` 合并回 `dev`」的 merge 提交，
+  以及随之而来的版本提升 chore 提交。
+- **`main` 只在里程碑更新** —— 由 `dev` 合并而来；v1.0.0 为第一个正式版，之后
+  v2.0.0、v3.0.0 等主版本同样只在里程碑时推进。
+
+**推送规则**：只有 `main` / `dev` 推送远端，且**均须经用户确认**。**`dev-dev` 不上云** ——
+只存在于本地，既不该被推送，也不该有远端分支。
+
+## 版本更迭逻辑（开发线模型）
+
+以**次版本号**界定一条开发线：
+
+```
+0.1.x（当前）→ 0.2.x → 0.3.x → … → 1.0.x（第一个正式版）→ 1.1.x → …
+```
+
+1. **dev-dev 逐提交步进**：每个提交末尾携带版本号，修订位逐提交递增
+   （`v0.1.0` → `v0.1.1` → `v0.1.2` …）。
+2. **开发线收尾合并回 dev**：chore 提交将版本提升至下一条开发线起点 `X.Y.0`，提交信息固定格式：
+   `版本号提升至 X.Y.0 - dev-dev(vX.(Y-1).a~vX.(Y-1).b)合并回dev, 结束X.(Y-1).x步进, 进入X.Y.0开发线, uv.lock同步`
+   （如 `v0.2.0`）。
+3. **合并后 dev-dev 从 `X.Y.1` 继续步进**（如 dev 取走 `0.2.0` 后，dev-dev 从 `0.2.1` 继续）。
+4. **main 仅在里程碑时更新**：v1.0.0（第一个正式版）及后续 v2.0.0 / v3.0.0 主版本，由 `dev` 合并而来。
+5. **0.x 阶段说明**：进入正式版之前主版本号保持 0；`0.1.0` 是本项目的起始版本（种子提交），
+   在首个开发线收尾前 `main` / `dev` 仍停留于初始脚手架提交，`dev-dev` 是版本号的唯一实际载体。
+
+## 提交规范
+
+- **一个提交一次 patch 版本号递增**，且四处同步，缺一不可：
+  1. `VERSION.md` —— 顶部「当前版本」+ 当前开发线标题下新增 changelog 条目；
+  2. `backend/pyproject.toml` —— `[project].version`；
+  3. `backend/uv.lock` —— 改完 `backend/pyproject.toml` 后在 `backend/` 执行 `uv lock` 同步；
+  4. `frontend/package.json` —— 前端版本号（与项目版本保持一致）。
+- 提交信息带类型前缀（`feat:` / `fix:` / `docs:` / `test:` / `refactor:` / `chore:`），
+  末尾携带版本号（如 `(v0.1.1)`）。
+- 只 `git add` 本次实际改动的文件，**严禁 `git add -A` / `git add .`**。
+
+## 涉及版本号的文件清单
+
+| 序号 | 文件 | 位置 | 修改点 |
+|---|---|---|---|
+| 1 | `VERSION.md`（本文件） | 仓库根 | 当前版本号 + 变更记录 |
+| 2 | `backend/pyproject.toml` | `backend/` | `[project].version`（唯一硬编码版本源） |
+| 3 | `backend/uv.lock` | `backend/` | 包版本元数据（改 `backend/pyproject.toml` 后执行 `uv lock` 自动同步） |
+| 4 | `frontend/package.json` | `frontend/` | 前端版本号（与项目版本保持一致） |
+
+- **版本升级操作**：改 `VERSION.md` → 改 `backend/pyproject.toml` → 改 `frontend/package.json`
+  → 在 `backend/` 执行 `uv lock` → 提交。
+- **自动校验**：`backend/tests/regression/test_version_sync.py` 断言四处版本一致、变更条目唯一、
+  头部版本等于最大条目、条目归属与「当前开发线」标题一致；改完版本号后跑一次：
+
+  ```bash
+  backend/.venv/bin/python backend/tests/regression/test_version_sync.py
+  ```
+
+- **本地临时目录**：`temp/` 用于存放参考库克隆等本地资料，已在 `.gitignore` 中忽略，
+  **不进入版本库**。
+
+## 版本变更记录
+
+### 0.1.x（当前开发线）
+
+- **0.1.3**（dev-dev）：**同步部署/API 文档中的版本示例为 0.2.0**。
+
+  · 更新 deploy/README.md、deploy/env.example、deploy/docker-compose.yml 与 docs/API.md 的示例标签/版本号，
+    与即将合并的 0.2.0 开发线保持一致；
+  · 版本 0.1.3。
+
+- **0.1.2**（dev-dev）：**完整实现服务：后端 API、抓取调度、LLM 审核、Naive UI 前端与 GitHub CI/CD**。
+
+  · 后端：Python 3.14 + FastAPI + SQLAlchemy 2 + SQLite WAL/FTS5；管理员密码自动生成/环境变量覆盖
+    + TOTP；会话 Cookie、CSRF、elevate、登录限速；AES-GCM 密钥库；设置表与全部运行参数
+    （仓库默认检查 60 分钟，逐仓库覆盖、抖动、并发、租约、重试）；GitHub OAuth 弹窗授权
+    （HMAC state 绑会话、token 加密存储、scope 可配）；GitHub REST releases/tags +
+    Atom / git ls-remote / CHANGELOG 回退；DB jobs 调度器；OpenAI 兼容 chat completions 审核
+    （提示词版本、JSON 校验重试、缓存、token 预算/费用、高风险标记）；复核与批量操作；
+    changelog / 日报；FTS5 搜索；旧数据 import-legacy 与 export；完整 REST API、SPA 静态托管、
+    /healthz 与运维 CLI；
+  · 前端：Vue 3 + Naive UI 完整应用（登录、总览、仓库、版本原文/草稿/定稿对照审核、待审队列、
+    日报、搜索、运行记录、设置页、审计日志、GitHub OAuth 弹窗与回跳）；CSRF/401/elevate 自动重试；
+    Markdown 消毒并禁用远程图片；
+  · 部署/CI：删除 OpenResty、证书与旧 app.Dockerfile；根多阶段 Dockerfile（Node 24 + Python 3.14）；
+    Compose 仅拉取 GHCR 镜像；GitHub Actions 测试、构建推送 GHCR、推送后拉取镜像做 /healthz 冒烟；
+    受限网络拉取代理 `http://192.168.4.5:7897` 的部署说明；env.example 更新；
+  · 测试：后端 pytest 153 passed（认证/设置/OAuth/抓取/调度/LLM/复核/报告/搜索/静态/CLI/旧数据导入等）；
+    前端 type-check 与 build 通过；真实 HTTP 登录/静态托管、真实 GitHub API+git 抓取与浏览器 E2E 冒烟通过；
+  · 版本 0.1.2。
+
+- **0.1.1**（dev-dev）：**按用户 8 项修订更新设计文档、API 契约与 Python 3.14 基线**。
+
+  · 设计文档升级为 v0.2：Python 3.14、移除 OpenResty/HTTPS 职责、Naive UI、完整设置页、
+    仓库默认检查 60 分钟、LLM 仅支持 chat completions、GitHub OAuth 弹窗授权与服务端加密凭据；
+  · 新增 `docs/API.md`，作为认证、设置、GitHub OAuth、仓库、版本、复核、报告、搜索、运行记录、
+    状态与审计日志的前后端实现契约；
+  · 部署与 CI/CD 策略改为 GitHub Actions 构建并推送 GHCR，本地/服务器拉取远端镜像；
+    受限网络拉取使用代理 `http://192.168.4.5:7897`；
+  · 后端工程切换到 Python 3.14（`pyproject.toml` / `.python-version` / `uv.lock` 同步），
+    移除未使用的异步数据库测试依赖；
+  · 版本 0.1.1。
+
+- **0.1.0**（dev-dev）：**项目初始化——版本管理对齐、工具链环境与目录骨架**。
+
+  · 建立本文件，继承三位版本号 / 开发线 / `main`-`dev`-`dev-dev` 规则并按本仓库路径适配；
+  · 本地创建 `dev` / `dev-dev` 分支，`dev-dev` 为唯一活跃开发分支（未推送远端）；
+  · 新建 `backend/`：Python 3.12.16 + uv + FastAPI，按 `app/{api,core,db,services,schemas,prompts}` 分层，
+    提供最小 `/healthz` 应用骨架与回归测试，`uv.lock` 锁定依赖；
+  · 新建 `frontend/`：Vue 3.5 + Vite 8.4 + TypeScript 6.0（因 vue-tsc 兼容固定 `~6.0.3`）+
+    Vue Router + Pinia 骨架，开发代理指向后端 8000，`npm run type-check` 与 `npm run build` 通过；
+  · 新建 `deploy/`：Docker Compose（app + OpenResty）、`app.Dockerfile`、OpenResty 站点配置与 `env.example`；
+  · 新增 `docs/DEVELOPMENT.md`，更新 `README.md`、`.gitignore`、`.editorconfig`；
+  · 新增 `backend/tests/regression/test_version_sync.py`，守护四处版本一致与变更记录结构；
+  · 本版本仅完成初始化与环境配置，不包含任何业务功能；
+  · 版本 0.1.0。
+
+### 项目起源
+
+- **初始脚手架**（2026-12-16，`ecf7f1c` "Initial commit"）：仓库初始化，仅含 `README.md` 与 `LICENSE`；
+  `docs/PROJECT_INIT.md`（设计定稿）在 `0.1.0` 初始化提交中首次纳入版本库。
