@@ -12,7 +12,7 @@
 # 变量说明：
 # - Compose 自动加载本文件所在目录（deploy/）下的 .env 做 ${VAR} 替换，
 #   可用其中 IMAGE_TAG / APP_PORT / APP_TZ，也可在命令行覆盖：
-#     IMAGE_TAG=v0.1.1 docker compose -f deploy/docker-compose.yml up -d
+#     IMAGE_TAG=v0.2.0 docker compose -f deploy/docker-compose.yml up -d
 # - app 的引导环境变量通过 env_file 注入；deploy/.env 是可选的（required: false，
 #   需要 Docker Compose v2.24+）。没有 .env 时使用默认值，首次启动由应用在 /data 自动生成
 #   管理员密码与主密钥（详见 deploy/README.md 与 deploy/env.example）；
@@ -27,7 +27,7 @@ name: github-release-watch
 services:
   app:
     # 远端镜像；标签规则见 deploy/README.md 与 .github/workflows/ci.yml。
-    # 生产建议固定为版本标签（如 v0.1.1 / 0.1.1）或完整 sha 标签（sha-<40 位 SHA>）。
+    # 生产建议固定为版本标签（如 v0.2.0 / 0.2.0，具体以当前 VERSION.md 为准）或完整 sha 标签（sha-<40 位 SHA>）。
     image: ghcr.io/zsrs2577/github-release-watch:${IMAGE_TAG:-dev}
     # 固定容器名，与运维命令 `docker exec -it release-watch-app ...` 一致。
     container_name: release-watch-app

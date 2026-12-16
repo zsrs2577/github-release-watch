@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.1.2**（dev-dev 分支，本地开发步进）
+当前版本：**0.1.3**（dev-dev 分支，本地开发步进）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -88,6 +88,12 @@
 ## 版本变更记录
 
 ### 0.1.x（当前开发线）
+
+- **0.1.3**（dev-dev）：**同步部署/API 文档中的版本示例为 0.2.0**。
+
+  · 更新 deploy/README.md、deploy/env.example、deploy/docker-compose.yml 与 docs/API.md 的示例标签/版本号，
+    与即将合并的 0.2.0 开发线保持一致；
+  · 版本 0.1.3。
 
 - **0.1.2**（dev-dev）：**完整实现服务：后端 API、抓取调度、LLM 审核、Naive UI 前端与 GitHub CI/CD**。
 

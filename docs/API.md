@@ -108,7 +108,7 @@
     "github_oauth_client_secret", "public_base_url", "trust_proxy_headers", "cookie_secure"
   ],
   "meta": {
-    "version": "0.1.2",
+    "version": "0.2.0",
     "password_source": "stored",
     "password_env_override": false,
     "password_rotate_allowed": true,
@@ -498,7 +498,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 ```json
 {
-  "version": "0.1.2",
+  "version": "0.2.0",
   "server_time": "2026-12-17T01:30:00Z",
   "scheduler": {
     "enabled": true,
@@ -550,7 +550,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 ## 12. 健康检查
 
-`GET /healthz`（无需登录）：`{"status":"ok","version":"0.1.2"}`。容器/外部反代用它探活。
+`GET /healthz`（无需登录）：`{"status":"ok","version":"0.2.0"}`。容器/外部反代用它探活。
 
 ## 13. 静态资源与 SPA
 

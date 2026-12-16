@@ -70,7 +70,7 @@ Compose 中路径均相对 `deploy/` 解析：
 | push 标签 `vX.Y.Z` | `vX.Y.Z`、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>` |
 | `workflow_dispatch` | 当前分支名（或 tag 名）、`<版本号>`、`sha-<短 SHA>`、`sha-<完整 SHA>`；在 `main` 上额外有 `latest` |
 
-- `<版本号>` 形如 `0.1.1`；`sha-<短 SHA>` 为 7 位，`sha-<完整 SHA>` 为 40 位。
+- `<版本号>` 形如 `0.2.0`（以当前 VERSION.md 为准）；`sha-<短 SHA>` 为 7 位，`sha-<完整 SHA>` 为 40 位。
 - `dev`、`main`、`latest` 是**移动标签**；生产部署建议固定为**版本标签**（`vX.Y.Z` 或 `X.Y.Z`）
   或**完整 sha 标签**（`sha-<40 位 SHA>`），以便回滚与复现。
 - `deploy/docker-compose.yml` 默认使用 `ghcr.io/zsrs2577/github-release-watch:${IMAGE_TAG:-dev}`；
@@ -97,7 +97,7 @@ Compose 中路径均相对 `deploy/` 解析：
 
 ```bash
 # 仓库根目录；先备份（见第 6.3 节），再指定标签拉取
-export IMAGE_TAG=v0.1.1          # 也可写入 deploy/.env 的 IMAGE_TAG=...
+export IMAGE_TAG=v0.2.0          # 也可写入 deploy/.env 的 IMAGE_TAG=...
 docker compose -f deploy/docker-compose.yml pull
 docker compose -f deploy/docker-compose.yml up -d
 ```
@@ -130,7 +130,7 @@ docker run --rm \
   -e APP_HOST=0.0.0.0 -e APP_PORT=8000 \
   -e APP_DATA_DIR=/data -e FRONTEND_DIST=/app/static \
   -e TZ=Asia/Shanghai -e APP_TZ=Asia/Shanghai \
-  ghcr.io/zsrs2577/github-release-watch:v0.1.1
+  ghcr.io/zsrs2577/github-release-watch:v0.2.0
 
 # 另一个终端
 curl -fsS http://127.0.0.1:8000/healthz
@@ -242,11 +242,11 @@ systemctl --user show docker --property=Environment | grep -i proxy
 
   ```bash
   # 可访问 GHCR 的机器
-  docker pull ghcr.io/zsrs2577/github-release-watch:v0.1.1
-  docker save ghcr.io/zsrs2577/github-release-watch:v0.1.1 | gzip > gw-image-v0.1.1.tar.gz
+  docker pull ghcr.io/zsrs2577/github-release-watch:v0.2.0
+  docker save ghcr.io/zsrs2577/github-release-watch:v0.2.0 | gzip > gw-image-v0.2.0.tar.gz
 
   # 目标机器（文件传到后执行）
-  gunzip -c gw-image-v0.1.1.tar.gz | docker load
+  gunzip -c gw-image-v0.2.0.tar.gz | docker load
   docker image ls ghcr.io/zsrs2577/github-release-watch
   ```
 
