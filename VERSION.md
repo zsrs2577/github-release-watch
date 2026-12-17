@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.2.1**（dev-dev 分支，0.2.x 开发线）
+当前版本：**0.2.2**（dev-dev 分支，0.2.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -93,6 +93,16 @@
 ## 版本变更记录
 
 ### 0.2.x（当前开发线）
+
+- **0.2.2**（dev-dev）：**公开化整理：添加 powered by dsh 徽标、清理 CI 与文档**。
+
+  · README 末尾新增官方 powered by dsh 徽标（Shields.io 图片，链接 deepseek-harness 项目）；
+  · 移除工作流中已无必要的“尝试将 GHCR 包设为 public”步骤，消除截图中的该条 warning；
+    GitHub Actions 升级到 Node 24 运行时版本：checkout / setup-python / setup-node 升至 v7，
+    docker/setup-buildx-action v4、docker/login-action v4、docker/metadata-action v6、
+    docker/build-push-action v7；
+  · 清理 README 与部署文档中关于自动设为 public 的说明；仓库已恢复 public，GHCR 镜像可匿名拉取；
+  · 版本 0.2.2。
 
 - **0.2.1**（dev-dev）：**记录远端 CI/CD 与 GHCR 镜像验证，收尾部署文档**。
 

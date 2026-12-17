@@ -91,8 +91,7 @@ Compose 中路径均相对 `deploy/` 解析：
 
 - GitHub Actions 流程内使用内置 `GITHUB_TOKEN` 登录 GHCR，不需要配置任何 GitHub Secrets；
   首次推送后可在 GitHub 仓库的 Packages 页面设置包的可见性（public/private）与访问权限。
-  `.github/workflows/ci.yml` 的镜像 job 在推送后会以 best-effort 方式尝试用 `GITHUB_TOKEN`
-  把包设为 public；成功时可直接匿名拉取，失败时按上一节登录或手动在 Packages 页面设为 public。
+  仓库可见性与包可见性相互独立；仓库为 public 时包可直接匿名拉取，改为 private 后按上一节登录。
 - 登录凭据只保存在运行 Docker 命令的用户下；不要把 PAT 写入 `deploy/.env`、脚本或仓库。
 
 ### 2.3 拉取并启动
@@ -476,13 +475,13 @@ curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 
 
 - **工作流**：[`.github/workflows/ci.yml`](../.github/workflows/ci.yml)
   - 触发：push 到 `dev` / `main`、push 标签 `v*`、`pull_request`、`workflow_dispatch`。
-  - `backend`：`actions/setup-python@v5`（Python 3.14）+ `pip install uv==0.13.6`，在 `backend/`
+  - `backend`：`actions/setup-python@v7`（Python 3.14）+ `pip install uv==0.13.6`，在 `backend/`
     执行 `uv sync --frozen` 与 `uv run --frozen pytest`。
-  - `frontend`：`actions/setup-node@v4`（Node 24，npm 缓存）执行 `npm ci`、`npm run type-check`、
+  - `frontend`：`actions/setup-node@v7`（Node 24，npm 缓存）执行 `npm ci`、`npm run type-check`、
     `npm run build`。
   - `image`：非 PR 且 `dev`/`main`/`v*`/`workflow_dispatch` 时运行；需要 `backend` 与 `frontend`
-    通过；用 `docker/setup-buildx-action@v3`、`docker/login-action@v3`（`GITHUB_TOKEN`）、
-    `docker/metadata-action@v5`、`docker/build-push-action@v6`，上下文 `.`、`file: Dockerfile`、
+    通过；用 `docker/setup-buildx-action@v4`、`docker/login-action@v4`（`GITHUB_TOKEN`）、
+    `docker/metadata-action@v6`、`docker/build-push-action@v7`，上下文 `.`、`file: Dockerfile`、
     `platforms: linux/amd64`、`cache-from/to: type=gha`，推送到
     `ghcr.io/<owner>/<repo>`（本仓库为 `ghcr.io/zsrs2577/github-release-watch`）。
   - `image-pr`：PR 时仅构建镜像、不登录、不推送，提前验证 Dockerfile 与前后端构建。
