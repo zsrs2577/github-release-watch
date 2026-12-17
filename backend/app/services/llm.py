@@ -270,6 +270,9 @@ def chat_completion(
         client_kwargs["proxy"] = cfg.proxy
 
     last_error = "LLM 请求失败"
+    # 网络请求可能持续几十秒；先结束当前 SQLite 事务，避免写锁被占用导致会话更新、
+    # 调度器和其他任务全部超时（WAL 下同一时间只能有一个写事务）。
+    db.commit()
     with httpx.Client(**client_kwargs) as client:
         for attempt in range(attempts):
             started = time.monotonic()

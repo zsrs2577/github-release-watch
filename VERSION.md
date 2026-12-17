@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.4.2**（dev-dev 分支，0.4.x 开发线）
+当前版本：**0.4.3**（dev-dev 分支，0.4.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -92,6 +92,20 @@
 ## 版本变更记录
 
 ### 0.4.x（当前开发线）
+
+- **0.4.3**（dev-dev）：**修复 SQLite 写锁导致加仓库后页面“死机”**。
+
+  · 现象：加入 ~2 个仓库后生成 20 个自动审核任务；19:22–19:26 LLM 单次调用 25–60 秒，
+    期间会话更新（每次请求写 last_seen_at）、调度器 tick 和其他任务大量报 `database is locked`，
+    30 秒 busy timeout 到期后接口失败，页面表现为卡死；容器与宿主机资源正常，无 OOM；
+  · 根因：审核任务在调用 LLM 前用同一 session flush 新建 audit 行，写事务跨越整个 LLM 网络请求；
+    抓取任务在 `github_oauth_token` touch 后也在 GitHub 网络发现期间持有写事务；
+  · 修复：`chat_completion` 发起 HTTP 前提交事务；`execute_fetch_job` 在 GitHub 发现前提交事务；
+    新增 LLM 与抓取两条回归测试（网络请求期间另一条 SQLite 连接可写入），并确认旧代码会失败；
+  · 本地验证：后端 155 个测试通过；故障队列已消化，恢复后 19 个 draft 审核、1 个因 LLM HTTP 504 /
+    输出 JSON 校验失败标记 failed；当前运行容器仍为 0.4.0，本地修复版本 0.4.3 尚未推送；
+  · 版本 0.4.3。
+
 
 - **0.4.2**（dev-dev）：**新增 GitHub OAuth 配置教程子路由与设置页入口**。
 
