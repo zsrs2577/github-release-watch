@@ -1654,6 +1654,17 @@ button {
   margin-bottom: 16px;
 }
 
+.settings-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 216px;
+  gap: 20px;
+  align-items: start;
+}
+
+.settings-main {
+  min-width: 0;
+}
+
 .settings-group-desc {
   margin-bottom: 10px;
   font-size: 13px;
@@ -2055,5 +2066,11 @@ button {
 
   .stats-chips {
     grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+@media (max-width: 1180px) {
+  .settings-layout {
+    grid-template-columns: minmax(0, 1fr);
   }
 }

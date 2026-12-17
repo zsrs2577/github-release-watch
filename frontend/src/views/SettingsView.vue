@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 import SettingFieldRow from '../components/settings/SettingFieldRow.vue'
 import SecretFieldRow from '../components/settings/SecretFieldRow.vue'
 import GithubOAuthPanel from '../components/settings/GithubOAuthPanel.vue'
+import SettingsToc from '../components/settings/SettingsToc.vue'
 import { authApi, githubOAuthApi, settingsApi } from '../api/endpoints'
 import type {
   GitHubOAuthStatus,
@@ -51,8 +52,38 @@ function groupOf(key: SettingGroupDef['key']): SettingGroupDef {
 const repoGroup = groupOf('repo')
 const githubGroup = groupOf('github')
 const llmGroup = groupOf('llm')
+const reviewGroup = groupOf('review')
 const authGroup = groupOf('auth')
 const miscGroup = groupOf('misc')
+
+interface SettingsTocGroup {
+  key: string
+  title: string
+  targetId: string
+  fields: { key: string; label: string }[]
+}
+
+function tocFields(fields: SettingFieldDef[]): { key: string; label: string }[] {
+  return fields.map((field) => ({ key: field.key, label: field.label }))
+}
+
+const tocGroups: SettingsTocGroup[] = [
+  { key: 'repo', title: repoGroup.title, targetId: 'settings-repo', fields: tocFields(repoGroup.fields) },
+  { key: 'github', title: githubGroup.title, targetId: 'github-oauth', fields: tocFields(githubGroup.fields) },
+  { key: 'llm', title: llmGroup.title, targetId: 'llm-settings', fields: tocFields(llmGroup.fields) },
+  { key: 'review', title: reviewGroup.title, targetId: 'settings-review', fields: tocFields(reviewGroup.fields) },
+  {
+    key: 'auth',
+    title: authGroup.title,
+    targetId: 'settings-auth',
+    fields: [
+      ...tocFields(authGroup.fields),
+      { key: 'admin', label: '管理员密码' },
+      { key: 'totp_status', label: 'TOTP 双因素状态' },
+    ],
+  },
+  { key: 'misc', title: miscGroup.title, targetId: 'settings-misc', fields: tocFields(miscGroup.fields) },
+]
 
 const settings = ref<SettingsResponse | null>(null)
 const loading = ref(true)
@@ -295,11 +326,19 @@ async function handleSave(): Promise<void> {
     return
   }
   const touchesSensitive = Object.keys(payload).some((key) => isSensitive(key))
+  const autoApproveApplied =
+    Object.keys(payload).some((key) => key.startsWith('review_auto_approve_')) &&
+    Boolean(form.review_auto_approve_enabled)
   saving.value = true
   try {
     const response = await settingsApi.update(payload)
     applySettings(response)
-    notifySuccess(touchesSensitive ? '设置已保存并立即生效（敏感设置已通过二次验证）' : '设置已保存并立即生效')
+    const savedMessage = touchesSensitive
+      ? '设置已保存并立即生效（敏感设置已通过二次验证）'
+      : '设置已保存并立即生效'
+    notifySuccess(
+      autoApproveApplied ? `${savedMessage}；现有待审队列已按自动通过规则处理` : savedMessage,
+    )
   } catch (caught) {
     notifyError(caught)
   } finally {
@@ -441,7 +480,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <PageHeader
       title="设置"
-      description="分组配置仓库与调度、GitHub OAuth、LLM、认证与会话等运行参数；保存后立即生效。敏感字段保存需要 TOTP 二次验证。"
+      description="分组配置仓库与调度、GitHub OAuth、LLM、待审自动通过、认证与会话等运行参数；保存后立即生效。敏感字段保存需要 TOTP 二次验证。"
     >
       <template #actions>
         <n-button :loading="refreshing" :disabled="saving" @click="refreshSettings">刷新</n-button>
@@ -463,6 +502,8 @@ onBeforeUnmount(() => {
     </n-alert>
 
     <template v-else-if="settings">
+      <div class="settings-layout">
+        <div class="settings-main">
       <n-alert v-if="error" type="warning" :bordered="false" class="mb-12">
         刷新设置失败：{{ error }}
       </n-alert>
@@ -495,12 +536,13 @@ onBeforeUnmount(() => {
       </n-alert>
 
       <!-- 仓库与调度 -->
-      <n-card :title="repoGroup.title" size="small" :bordered="true" class="settings-card">
+      <n-card :title="repoGroup.title" size="small" :bordered="true" class="settings-card" id="settings-repo">
         <p class="settings-group-desc muted">{{ repoGroup.description }}</p>
         <div class="settings-fields">
           <template v-for="field in repoGroup.fields" :key="field.key">
             <setting-field-row
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :value="form[field.key] ?? null"
               :default-value="defaultFor(field.key)"
               :sensitive="isSensitive(field.key)"
@@ -535,6 +577,7 @@ onBeforeUnmount(() => {
             <secret-field-row
               v-if="field.secret"
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :configured="Boolean(settings.secrets[field.key])"
               :model-value="secretInputs[field.key] ?? ''"
               :clear="Boolean(secretClear[field.key])"
@@ -547,6 +590,7 @@ onBeforeUnmount(() => {
             <setting-field-row
               v-else
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :value="form[field.key] ?? null"
               :default-value="defaultFor(field.key)"
               :sensitive="isSensitive(field.key)"
@@ -571,6 +615,7 @@ onBeforeUnmount(() => {
             <secret-field-row
               v-if="field.secret"
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :configured="Boolean(settings.secrets[field.key])"
               :model-value="secretInputs[field.key] ?? ''"
               :clear="Boolean(secretClear[field.key])"
@@ -583,6 +628,7 @@ onBeforeUnmount(() => {
             <setting-field-row
               v-else
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :value="form[field.key] ?? null"
               :default-value="defaultFor(field.key)"
               :sensitive="isSensitive(field.key)"
@@ -627,13 +673,36 @@ onBeforeUnmount(() => {
         </div>
       </n-card>
 
+      <!-- 待审与自动通过 -->
+      <n-card :title="reviewGroup.title" size="small" :bordered="true" class="settings-card" id="settings-review">
+        <p class="settings-group-desc muted">{{ reviewGroup.description }}</p>
+        <n-alert type="info" :bordered="false" class="mb-12">
+          启用后，新完成的审核会按置信度与风险条件自动通过；保存本组规则时也会立即对现有待审队列执行一次。
+          高风险版本可通过下方开关决定是否保留人工审核。
+        </n-alert>
+        <div class="settings-fields">
+          <template v-for="field in reviewGroup.fields" :key="field.key">
+            <setting-field-row
+              :def="field"
+              :anchor-id="'setting-' + field.key"
+              :value="form[field.key] ?? null"
+              :default-value="defaultFor(field.key)"
+              :sensitive="isSensitive(field.key)"
+              :changed="isValueChanged(field.key)"
+              @update:value="(value) => setValue(field.key, value)"
+            />
+          </template>
+        </div>
+      </n-card>
+
       <!-- 认证与会话 -->
-      <n-card :title="authGroup.title" size="small" :bordered="true" class="settings-card">
+      <n-card :title="authGroup.title" size="small" :bordered="true" class="settings-card" id="settings-auth">
         <p class="settings-group-desc muted">{{ authGroup.description }}</p>
         <div class="settings-fields">
           <template v-for="field in authGroup.fields" :key="field.key">
             <setting-field-row
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :value="form[field.key] ?? null"
               :default-value="defaultFor(field.key)"
               :sensitive="isSensitive(field.key)"
@@ -646,7 +715,7 @@ onBeforeUnmount(() => {
       </n-card>
 
       <div class="settings-subcards">
-        <n-card title="管理员密码" size="small" :bordered="true">
+        <n-card title="管理员密码" size="small" :bordered="true" id="setting-admin">
           <div class="info-list">
             <div class="info-row">
               <span class="info-label">密码来源</span>
@@ -693,7 +762,7 @@ onBeforeUnmount(() => {
           </div>
         </n-card>
 
-        <n-card title="TOTP 双因素状态" size="small" :bordered="true">
+        <n-card title="TOTP 双因素状态" size="small" :bordered="true" id="setting-totp_status">
           <div class="info-list">
             <div class="info-row">
               <span class="info-label">TOTP 配置</span>
@@ -720,12 +789,13 @@ onBeforeUnmount(() => {
       </div>
 
       <!-- 其他 -->
-      <n-card :title="miscGroup.title" size="small" :bordered="true" class="settings-card">
+      <n-card :title="miscGroup.title" size="small" :bordered="true" class="settings-card" id="settings-misc">
         <p class="settings-group-desc muted">{{ miscGroup.description }}</p>
         <div class="settings-fields">
           <template v-for="field in miscFields" :key="field.key">
             <setting-field-row
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :value="form[field.key] ?? null"
               :default-value="defaultFor(field.key)"
               :sensitive="isSensitive(field.key)"
@@ -737,6 +807,7 @@ onBeforeUnmount(() => {
           <template v-for="field in extraFields.secretFields" :key="field.key">
             <secret-field-row
               :def="field"
+              :anchor-id="'setting-' + field.key"
               :configured="Boolean(settings.secrets[field.key])"
               :model-value="secretInputs[field.key] ?? ''"
               :clear="Boolean(secretClear[field.key])"
@@ -801,6 +872,9 @@ onBeforeUnmount(() => {
         <n-button type="primary" size="large" :loading="saving" :disabled="!isDirty" @click="handleSave">
           保存设置
         </n-button>
+      </div>
+        </div>
+        <SettingsToc :groups="tocGroups" />
       </div>
     </template>
 

@@ -81,6 +81,10 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("llm_price_input_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_price_output_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_proxy", "url", "", sensitive=True),
+    # ---------- 待审与自动通过 ----------
+    _spec("review_auto_approve_enabled", "bool", False),
+    _spec("review_auto_approve_min_confidence", "enum", "high", choices=("low", "medium", "high")),
+    _spec("review_auto_approve_skip_high_risk", "bool", True),
     # ---------- 认证与会话 ----------
     _spec("session_days", "int", 30, minimum=1, maximum=365),
     _spec("session_max_days", "int", 90, minimum=1, maximum=3650),

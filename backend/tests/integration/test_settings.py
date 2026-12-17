@@ -44,6 +44,9 @@ EXPECTED_VALUE_KEYS = {
     "llm_price_input_per_million",
     "llm_price_output_per_million",
     "llm_proxy",
+    "review_auto_approve_enabled",
+    "review_auto_approve_min_confidence",
+    "review_auto_approve_skip_high_risk",
     "session_days",
     "session_max_days",
     "elevate_minutes",
@@ -85,6 +88,9 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["llm_retries"] == 3
     assert body["values"]["llm_auto_audit"] is True
     assert body["values"]["llm_daily_token_budget"] == 0
+    assert body["values"]["review_auto_approve_enabled"] is False
+    assert body["values"]["review_auto_approve_min_confidence"] == "high"
+    assert body["values"]["review_auto_approve_skip_high_risk"] is True
     assert body["values"]["session_days"] == 30
     assert body["values"]["session_max_days"] == 90
     assert body["values"]["elevate_minutes"] == 5
@@ -170,6 +176,9 @@ def test_update_non_sensitive_and_persist(client, settings) -> None:
         "llm_daily_token_budget": 1000,
         "llm_price_input_per_million": 1.5,
         "llm_price_output_per_million": 2.5,
+        "review_auto_approve_enabled": True,
+        "review_auto_approve_min_confidence": "medium",
+        "review_auto_approve_skip_high_risk": False,
         "session_days": 7,
         "session_max_days": 14,
         "elevate_minutes": 3,

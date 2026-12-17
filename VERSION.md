@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.5.0**（dev 分支，0.5.0 开发线起点）
+当前版本：**0.5.2**（dev-dev 分支，0.5.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -92,6 +92,31 @@
 ## 版本变更记录
 
 ### 0.5.x（当前开发线）
+
+- **0.5.2**（dev-dev）：**待审队列自动通过与设置页右侧悬浮目录**。
+
+  · 自动通过：新增 `review_auto_approve_enabled`（默认 false）、`review_auto_approve_min_confidence`
+    （默认 high）与 `review_auto_approve_skip_high_risk`（默认 true）；审核任务成功回写草稿后按规则判断，
+    满足条件直接 `approved` 并写 `review_note`；保存三项自动通过设置时对现有 `draft` 队列立即应用一次，
+    活动审核任务中的草稿跳过；批量人工通过仍禁止高风险；
+  · 设置页：新增「待审与自动通过」分组；右侧新增悬浮树形目录（分组 + 字段二级锚点、滚动高亮、
+    点击平滑跳转），窄屏自动隐藏；保存自动通过规则后提示已处理现有队列；
+  · 测试：后端新增自动通过策略/活动任务保护/LLM 审核自动通过/设置列表用例；前端 `vue-tsc` 与 Vite build；
+  · 本地提交，默认关闭；当前实例发布后启用；版本 0.5.2。
+
+- **0.5.1**（dev-dev）：**0.5.0 发布、CI 镜像替换容器与写锁修复验证**。
+
+  · `dev` 0.5.0 已推送；GitHub Actions 运行 `50049420654` 成功（5 个作业中 4 个成功，
+    PR-only 的 image 作业按预期跳过，0 annotations）；`ghcr.io/zsrs2577/github-release-watch:0.5.0`
+    可匿名拉取，digest 为 `sha256:5c2fe1e55eb6999245785325f8eae3ecf7c9a509dde1a3cab4ab21ffc9141700`；
+  · 本地测试容器已用该 CI 镜像替换运行在 `127.0.0.1:34423`（对外监听 `0.0.0.0:34423`），
+    `/healthz` 返回 `{"status":"ok","version":"0.5.0"}`；数据目录保留，管理员凭据、TOTP 与
+    GitHub OAuth 连接不变；
+  · 验证：TOTP 登录与 `/api/repos` 成功；教程子路由 `/settings/github-oauth-guide` 返回 HTTP 200，
+    镜像内 `GitHubOAuthGuideView-*.js` 与设置页 `SettingsView-*.js` 均包含教程页与「配置教程」入口；
+  · 升级后 20:21、20:24 两次自动抓取均完成；当前 24 个任务成功、1 个历史失败，20 个审核 draft、
+    1 个历史 failed；升级后日志无 `database is locked` 或异常；
+  · 版本 0.5.1。
 
 - **0.5.0**（dev）：**结束 0.4.x 开发线，合并 dev-dev 并进入 0.5.0**。
 

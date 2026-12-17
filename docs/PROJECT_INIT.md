@@ -237,6 +237,14 @@ github-release-watch/
 | `llm_price_output_per_million` | 0 | 可选，美元/百万输出 token |
 | `llm_proxy` | 空（敏感） | LLM 请求代理 |
 
+**待审与自动通过**
+
+| 键 | 默认 | 说明 |
+|---|---|---|
+| `review_auto_approve_enabled` | false | 启用自动通过；关闭时所有版本都需要人工处理 |
+| `review_auto_approve_min_confidence` | `high` | `low` / `medium` / `high`；审核置信度达到门槛才自动通过 |
+| `review_auto_approve_skip_high_risk` | true | 带 breaking / security / major 风险标记的版本保留人工审核；关闭后仅按置信度判断 |
+
 **认证与会话**
 
 | 键 | 默认 | 说明 |
@@ -385,6 +393,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ## 11. 复核、报告、搜索与导出
 
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
+- 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、置信度达到门槛且未触发高风险保护，直接转为 `approved` 并写入 `review_note`；保存三项自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。
 - 搜索：FTS5 索引仓库名、版本、原文、草稿、定稿；`GET /api/search` 支持 q、repo、日期范围、分页；草稿/定稿/原文更新或 release 删除时同步更新索引。
@@ -414,7 +423,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - `/reports`、`/reports/:date`：日报列表/详情/下载。
 - `/search`：全文��索，仓库/日期筛选。
 - `/runs`：运行记录与错误、触发方式、延迟数。
-- `/settings`：分组设置表单（仓库与调度、GitHub OAuth、LLM、认证与会话、其它）；密钥只写；LLM 测试；GitHub 连接/断开（弹窗）；管理员密码来源与生成；TOTP 状态；保存后实时生效；敏感字段触发 elevate 弹窗。
+- `/settings`：分组设置表单（仓库与调度、GitHub OAuth、LLM、待审与自动通过、认证与会话、其它）；右侧悬浮树形目录支持按分组/字段快速跳转与滚动高亮；密钥只写；LLM 测试；GitHub 连接/断开（弹窗）；管理员密码来源与生成；TOTP 状态；保存后实时生效；敏感字段触发 elevate 弹窗。
 - `/audit-log`：审计日志分页。
 - `/oauth/github`：OAuth 弹窗回跳结果页，`postMessage` 给设置页后关闭。
 

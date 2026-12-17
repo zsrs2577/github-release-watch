@@ -705,6 +705,10 @@ def execute_audit_job(runtime: Any, job_id: int) -> None:
             raise LLMBudgetExhausted("LLM 每日 token 预算已用尽")
         repo = db.get(Repo, release.repo_id)
         audit_release(db, runtime, release, repo, audit)
+        # 延迟导入避免 review -> llm 的模块级循环依赖；审核完成后按当前规则决定是否自动通过。
+        from . import review as review_service
+
+        review_service.maybe_auto_approve_draft(db, release, audit)
         search.reindex_release(db, release.id)
         job.status = "done"
         job.leased_until = None
