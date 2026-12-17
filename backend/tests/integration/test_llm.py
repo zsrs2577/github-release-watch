@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from datetime import timedelta
+from pathlib import Path
 
 import httpx
 import pytest
@@ -109,6 +111,42 @@ def _enqueue_and_tick(client, release_id, *, trigger="manual"):
         db.flush()
     client.app.state.scheduler.tick(wait=True)
     return job_id
+
+
+def test_llm_call_releases_sqlite_write_lock_before_network(app_factory) -> None:
+    """LLM 网络请求期间不得占用 SQLite 写事务，否则会话更新/调度器写入会超时失败。"""
+
+    state: dict[str, object] = {}
+    probe: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        settings = state["settings"]
+        rid = state["repo_id"]
+        assert isinstance(rid, int)
+        db_path = Path(settings.data_dir) / "data.sq"  # type: ignore[attr-defined]
+        con = sqlite3.connect(db_path, timeout=0.25)
+        try:
+            con.execute("UPDATE repos SET updated_at = updated_at WHERE id = ?", (rid,))
+            con.commit()
+            probe["write"] = "ok"
+        except sqlite3.OperationalError as exc:
+            probe["write"] = f"locked: {exc}"
+        finally:
+            con.close()
+        return _ok_response(_result())
+
+    client, settings = app_factory(llm_transport=httpx.MockTransport(handler))
+    headers, rid, vid = _setup(client, settings)
+    state["settings"] = settings
+    state["repo_id"] = rid
+    job_id = _enqueue_and_tick(client, vid)
+
+    assert probe.get("write") == "ok"
+    with client.app.state.runtime.session() as db:
+        job = db.get(Job, job_id)
+        assert job is not None and job.status == "done"
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit is not None and audit.status == "draft" and audit.draft_md
 
 
 def test_audit_success_draft_md_and_request_shape(app_factory) -> None:

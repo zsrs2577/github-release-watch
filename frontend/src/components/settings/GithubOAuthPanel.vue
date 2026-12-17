@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { useRouter } from 'vue-router'
 import { NAlert, NAvatar, NButton, NTag } from 'naive-ui'
 import { githubOAuthApi } from '../../api/endpoints'
 import type { GitHubOAuthStatus } from '../../api/types'
@@ -23,6 +24,7 @@ const emit = defineEmits<{
   refresh: []
 }>()
 
+const router = useRouter()
 const connecting = ref(false)
 const disconnecting = ref(false)
 
@@ -132,6 +134,10 @@ async function copyCallback(): Promise<void> {
   else notifyWarning('复制失败，请手动选择并复制回调地址')
 }
 
+function openGuide(): void {
+  void router.push({ name: 'github-oauth-guide' })
+}
+
 onMounted(() => {
   window.addEventListener('message', handleOAuthMessage)
 })
@@ -181,6 +187,7 @@ onBeforeUnmount(() => {
         </div>
       </div>
       <div class="oauth-actions">
+        <n-button secondary @click="openGuide">配置教程</n-button>
         <n-button
           type="primary"
           :loading="connecting"

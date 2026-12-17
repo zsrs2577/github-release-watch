@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import html
 import json
+import sqlite3
 import time
 from datetime import datetime, timedelta
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -706,6 +708,59 @@ def test_fetch_tags_strategy_with_token_uses_tags_api(app_factory) -> None:
     with runtime.session() as db:
         token_meta = secrets_service.get_secret_meta(db, "github_oauth_token")
         assert token_meta["login"] == "octocat"
+
+
+def test_fetch_network_call_releases_sqlite_write_lock(app_factory) -> None:
+    """GitHub 抓取网络请求期间不得占用 SQLite 写事务（token touch 的写锁需先释放）。"""
+
+    fake = FakeGitHub(releases=[_release("v1.0.0", "body")], git_tags=["v1.0.0"])
+    state: dict[str, object] = {}
+    probe: dict[str, str] = {}
+    original_handler = fake.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if "write" not in probe:
+            runtime = state["runtime"]
+            rid = state["repo_id"]
+            assert runtime is not None and isinstance(rid, int)
+            db_path = Path(runtime.config.data_dir) / "data.sq"  # type: ignore[attr-defined]
+            con = sqlite3.connect(db_path, timeout=0.25)
+            try:
+                con.execute("UPDATE repos SET updated_at = updated_at WHERE id = ?", (rid,))
+                con.commit()
+                probe["write"] = "ok"
+            except sqlite3.OperationalError as exc:
+                probe["write"] = f"locked: {exc}"
+            finally:
+                con.close()
+        return original_handler(request)
+
+    client, settings = app_factory(
+        github_transport=httpx.MockTransport(handler),
+        git_ls_remote_hook=fake.git,
+    )
+    headers = auth_headers(login(client, settings))
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        secrets_service.set_secret(
+            db,
+            runtime,
+            "github_oauth_token",
+            "gho-fetch-lock-token",
+            meta={"login": "octocat", "scopes": "read:user"},
+        )
+        db.flush()
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    state["runtime"] = runtime
+    state["repo_id"] = rid
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+
+    assert probe.get("write") == "ok"
+    run = _runs(client)[0]
+    assert run.status == "success"
+    assert run.new_count == 1
 
 
 def test_fetch_releases_strategy_falls_back_to_atom(app_factory) -> None:

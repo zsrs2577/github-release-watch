@@ -353,6 +353,8 @@ def execute_fetch_job(runtime: Any, job_id: int) -> None:
         values = settings_service.get_effective_values(db)
         token = secrets_service.get_secret_value(db, runtime, "github_oauth_token", touch=True)
         db.flush()
+        # 释放 token touch 等写入产生的 SQLite 写锁，网络发现期间不得继续持有事务。
+        db.commit()
         discovery = github.discover_remote_versions(db, runtime, repo, values, token=token)
         process_fetch_result(
             db,

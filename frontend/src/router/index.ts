@@ -81,6 +81,12 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '设置' },
       },
       {
+        path: 'settings/github-oauth-guide',
+        name: 'github-oauth-guide',
+        component: () => import('../views/GitHubOAuthGuideView.vue'),
+        meta: { title: 'GitHub OAuth 配置教程', activeMenu: '/settings' },
+      },
+      {
         path: 'audit-log',
         name: 'audit-log',
         component: () => import('../views/AuditLogView.vue'),
