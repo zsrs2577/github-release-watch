@@ -245,7 +245,7 @@ jobs:
             --read-only --tmpfs /tmp \
             --user 10001:10001 \
             --security-opt no-new-privileges:true \
-            -p 18000:8000 \
+            -p 34423:8000 \
             -v gw-smoke-data:/data \
             -e APP_HOST=0.0.0.0 \
             -e APP_PORT=8000 \
@@ -261,7 +261,7 @@ jobs:
               docker logs gw-smoke || true
               exit 1
             fi
-            body="$(curl -fsS http://127.0.0.1:18000/healthz 2>/dev/null || true)"
+            body="$(curl -fsS http://127.0.0.1:34423/healthz 2>/dev/null || true)"
             if printf '%s' "$body" | grep -Eq '"status"[[:space:]]*:[[:space:]]*"ok"'; then
               echo "健康检查通过（第 ${i} 次检查）：${body}"
               exit 0
