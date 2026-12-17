@@ -11,12 +11,14 @@ const props = withDefaults(
     sensitive?: boolean
     changed?: boolean
     disabled?: boolean
+    anchorId?: string
   }>(),
   {
     defaultValue: undefined,
     sensitive: false,
     changed: false,
     disabled: false,
+    anchorId: undefined,
   },
 )
 
@@ -66,7 +68,7 @@ function booleanValue(): boolean {
 </script>
 
 <template>
-  <div class="setting-item" :class="{ 'setting-item--changed': changed }">
+  <div :id="anchorId" class="setting-item" :class="{ 'setting-item--changed': changed }">
     <div class="setting-item-info">
       <div class="setting-item-label">
         <span>{{ def.label }}</span>

@@ -12,6 +12,13 @@ from ..core.timeutil import utcnow
 from ..db.models import Audit, Job, Release
 from . import jobs, llm, search, settings as settings_service
 
+AUTO_APPROVE_SETTING_KEYS = (
+    "review_auto_approve_enabled",
+    "review_auto_approve_min_confidence",
+    "review_auto_approve_skip_high_risk",
+)
+_CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
+
 
 def get_audit(db: Session, release_id: int) -> Audit | None:
     return db.execute(select(Audit).where(Audit.release_id == release_id)).scalars().first()
@@ -53,6 +60,63 @@ def approve_audit(db: Session, release: Release, audit: Audit, final_md: str | N
     db.flush()
     search.reindex_release(db, release.id)
     return audit
+
+
+def _auto_approve_eligible(audit: Audit, values: dict[str, Any]) -> bool:
+    if not bool(values.get("review_auto_approve_enabled")):
+        return False
+    if audit.status != "draft" or audit.error or not audit.confidence or not (audit.draft_md or "").strip():
+        return False
+    confidence_rank = _CONFIDENCE_RANK.get(audit.confidence)
+    min_confidence = str(values.get("review_auto_approve_min_confidence") or "high")
+    min_rank = _CONFIDENCE_RANK.get(min_confidence, 3)
+    if confidence_rank is None or confidence_rank < min_rank:
+        return False
+    if bool(values.get("review_auto_approve_skip_high_risk", True)) and audit.high_risk:
+        return False
+    return True
+
+
+def maybe_auto_approve_draft(
+    db: Session,
+    release: Release,
+    audit: Audit,
+    *,
+    values: dict[str, Any] | None = None,
+    guard_active_job: bool = False,
+) -> bool:
+    """按当前设置尝试自动通过一条草稿；返回是否执行了自动通过。"""
+
+    effective = values if values is not None else settings_service.get_effective_values(db)
+    if not _auto_approve_eligible(audit, effective):
+        return False
+    if guard_active_job and jobs.get_active_job(db, jobs.JOB_AUDIT, jobs.audit_dedupe_key(release.id)) is not None:
+        # 重审任务活动期间旧草稿不能代表最新结果，留待任务完成后再判断。
+        return False
+    risk_note = "含高风险标记（高风险保护已关闭）" if audit.high_risk else "无高风险标记"
+    note = f"系统自动通过：置信度 {audit.confidence}，{risk_note}"
+    approve_audit(db, release, audit)
+    audit.review_note = note
+    audit.updated_at = utcnow()
+    db.flush()
+    return True
+
+
+def apply_auto_approve_policy(db: Session) -> int:
+    """把当前自动通过规则应用到现有待审草稿；返回本次自动通过数量。"""
+
+    values = settings_service.get_effective_values(db)
+    if not bool(values.get("review_auto_approve_enabled")):
+        return 0
+    drafts = db.execute(select(Audit).where(Audit.status == "draft").order_by(Audit.id.asc())).scalars().all()
+    approved = 0
+    for audit in drafts:
+        release = db.get(Release, audit.release_id)
+        if release is None:
+            continue
+        if maybe_auto_approve_draft(db, release, audit, values=values, guard_active_job=True):
+            approved += 1
+    return approved
 
 
 def reject_audit(db: Session, release: Release, audit: Audit, note: str | None = None) -> Audit:

@@ -11,11 +11,13 @@ const props = withDefaults(
     sensitive?: boolean
     changed?: boolean
     disabled?: boolean
+    anchorId?: string
   }>(),
   {
     sensitive: false,
     changed: false,
     disabled: false,
+    anchorId: undefined,
   },
 )
 
@@ -31,7 +33,7 @@ function handleClearChange(checked: boolean): void {
 </script>
 
 <template>
-  <div class="setting-item" :class="{ 'setting-item--changed': changed }">
+  <div :id="anchorId" class="setting-item" :class="{ 'setting-item--changed': changed }">
     <div class="setting-item-info">
       <div class="setting-item-label">
         <span>{{ def.label }}</span>

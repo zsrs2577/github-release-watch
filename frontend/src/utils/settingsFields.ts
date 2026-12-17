@@ -20,7 +20,7 @@ export interface SettingFieldDef {
 }
 
 export interface SettingGroupDef {
-  key: 'repo' | 'github' | 'llm' | 'auth' | 'misc'
+  key: 'repo' | 'github' | 'llm' | 'review' | 'auth' | 'misc'
   title: string
   description: string
   fields: SettingFieldDef[]
@@ -313,6 +313,37 @@ export const settingGroups: SettingGroupDef[] = [
         control: 'text',
         placeholder: 'http://192.168.4.5:7897',
         description: 'LLM 请求使用的代理；留空表示不使用代理。',
+      },
+    ],
+  },
+  {
+    key: 'review',
+    title: '待审与自动通过',
+    description:
+      '定义待审队列的自动通过门槛：新审核完成时自动判断；保存本组规则时还会对现有待审队列应用一次。',
+    fields: [
+      {
+        key: 'review_auto_approve_enabled',
+        label: '启用自动通过',
+        control: 'switch',
+        description: '关闭时所有版本都需要人工通过；开启后仅满足下方条件的版本自动通过。',
+      },
+      {
+        key: 'review_auto_approve_min_confidence',
+        label: '最低自动通过置信度',
+        control: 'select',
+        options: [
+          { label: '仅高置信度（high）', value: 'high' },
+          { label: '高与中置信度（high + medium）', value: 'medium' },
+          { label: '全部置信度（low + medium + high）', value: 'low' },
+        ],
+        description: '审核置信度达到该门槛才自动通过；低于门槛的版本保留在待审队列。',
+      },
+      {
+        key: 'review_auto_approve_skip_high_risk',
+        label: '高风险版本保留人工审核',
+        control: 'switch',
+        description: '开启后，带 breaking / security / major 任一风险标记的版本不会自动通过；关闭则仅按置信度判断。',
       },
     ],
   },

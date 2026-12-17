@@ -372,7 +372,7 @@ def test_logging_redaction_and_file(tmp_path: Path) -> None:
 
 
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 40
+    assert len(SETTING_KEYS) == 43
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES
@@ -380,6 +380,9 @@ def test_settings_specs_consistency() -> None:
     assert DEFAULT_VALUES["timezone"] == "Asia/Shanghai"
     assert DEFAULT_VALUES["session_days"] == 30 and DEFAULT_VALUES["session_max_days"] == 90
     assert DEFAULT_VALUES["llm_auto_audit"] is True
+    assert DEFAULT_VALUES["review_auto_approve_enabled"] is False
+    assert DEFAULT_VALUES["review_auto_approve_min_confidence"] == "high"
+    assert DEFAULT_VALUES["review_auto_approve_skip_high_risk"] is True
 
 
 def test_search_index_text() -> None:

@@ -13,7 +13,7 @@ from ..schemas.requests import LlmTestRequest
 from ..schemas.serializers import settings_response
 from ..core.errors import validation_error
 from ..services import audit as audit_service
-from ..services import auth, llm, settings as settings_service
+from ..services import auth, llm, review as review_service, settings as settings_service
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -54,12 +54,19 @@ def put_settings(
         auth.require_elevated(session)
     ip, prefix = audit_context(request)
     changed = settings_service.update_settings(db, runtime, payload)
+    auto_approved = 0
+    if any(key in review_service.AUTO_APPROVE_SETTING_KEYS for key in changed):
+        auto_approved = review_service.apply_auto_approve_policy(db)
     audit_service.audit_event(
         db,
         "settings.update",
         result="success",
         target=",".join(changed)[:255] if changed else None,
-        detail={"keys": changed, "sensitive": [k for k in changed if k in SENSITIVE_KEYS]},
+        detail={
+            "keys": changed,
+            "sensitive": [k for k in changed if k in SENSITIVE_KEYS],
+            "auto_approved": auto_approved,
+        },
         ip=ip,
         session_id=prefix,
     )

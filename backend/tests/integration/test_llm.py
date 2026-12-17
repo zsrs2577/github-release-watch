@@ -247,6 +247,43 @@ def test_audit_high_risk_and_no_visible_changes(app_factory) -> None:
     assert approved.json()["audit"]["status"] == "approved"
 
 
+def test_audit_job_auto_approves_eligible_result(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            _result(risk={"breaking": True, "security": False, "major": False}),
+            _result(),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, v1 = _setup(client, settings, version="v1.0.0")
+    v2 = seed_release(client, rid, "v1.1.0", raw_body="body two", published_at="2026-12-16T10:00:00Z")
+    response = client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "review_auto_approve_enabled": True,
+            "review_auto_approve_min_confidence": "high",
+            "review_auto_approve_skip_high_risk": True,
+        },
+    )
+    assert response.status_code == 200, response.text
+
+    # 高风险版本即使置信度为 high 也保持待审
+    _enqueue_and_tick(client, v1)
+    with client.app.state.runtime.session() as db:
+        risky_audit = db.query(Audit).filter(Audit.release_id == v1).first()
+        assert risky_audit is not None and risky_audit.status == "draft"
+
+    # 无高风险的高置信度版本在任务完成时自动通过
+    _enqueue_and_tick(client, v2)
+    with client.app.state.runtime.session() as db:
+        clean_audit = db.query(Audit).filter(Audit.release_id == v2).first()
+        assert clean_audit is not None and clean_audit.status == "approved"
+        assert clean_audit.final_md == clean_audit.draft_md
+        assert clean_audit.reviewed_at is not None
+        assert (clean_audit.review_note or "").startswith("系统自动通过")
+
+
 def test_audit_validation_retry_then_success(app_factory) -> None:
     invalid = {"no_user_visible_changes": False, "confidence": "high", "risk": {}, "items": [{"category": "未知分类", "text_zh": "x"}], "notes": ""}
     mock = LlmMock(
