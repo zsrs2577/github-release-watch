@@ -38,7 +38,7 @@ FastAPI / Uvicorn 单进程
 /data：SQLite、master.key、totp_secret、自动生成的 admin 密码、日志
 ```
 
-项目**不包含** OpenResty / 证书 / TLS 配置。应用监听标准 HTTP 端口（默认 8000）；公网部署时在外部放一个反向代理终止 TLS，再转发到本应用。
+项目**不包含** OpenResty / 证书 / TLS 配置。容器内应用监听标准 HTTP 端口 8000；生产 Compose 默认发布到宿主机 **34423**（可用 `APP_PORT` 调整）；公网部署时在外部放一个反向代理终止 TLS，再转发到本应用。
 
 ## 目录结构
 
@@ -100,7 +100,7 @@ cp env.example .env        # 按需编辑；不要提交 .env
 mkdir -p ../data && chown -R 10001:10001 ../data && chmod 700 ../data
 docker compose pull
 docker compose up -d
-curl http://127.0.0.1:8000/healthz
+curl http://127.0.0.1:34423/healthz
 ```
 
 - 受限网络拉取 GHCR 失败时，按 [deploy/README.md](deploy/README.md) 为 Docker 配置代理 `http://192.168.4.5:7897`；GitHub 托管 runner 直连，不使用该代理。

@@ -48,8 +48,8 @@ services:
       TZ: ${APP_TZ:-Asia/Shanghai}
       APP_TZ: ${APP_TZ:-Asia/Shanghai}
     ports:
-      # 仅发布 app 的 HTTP 端口；APP_PORT 只影响宿主机端口。
-      - "${APP_PORT:-8000}:8000"
+      # 仅发布 app 的 HTTP 端口；APP_PORT 只影响宿主机端口（默认 34423，容器内仍为 8000）。
+      - "${APP_PORT:-34423}:8000"
     volumes:
       # 运行时持久数据（SQLite、TOTP 密钥、主密钥文件、初始密码文件、日志、导出等）。
       - ../data:/data

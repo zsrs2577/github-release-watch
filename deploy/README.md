@@ -34,7 +34,7 @@ Compose 中路径均相对 `deploy/` 解析：
 | 宿主机（仓库内） | 容器内 | 说明 |
 |---|---|---|
 | `../data`（仓库根 `data/`） | `/data` | 唯一持久数据卷（SQLite WAL、TOTP 密钥、主密钥文件、日志等） |
-| 宿主机 `${APP_PORT:-8000}` | 容器 `8000` | 应用发布的 HTTP 端口 |
+| 宿主机 `${APP_PORT:-34423}` | 容器 `8000` | 应用发布的 HTTP 端口（默认宿主机 34423） |
 | `deploy/.env`（可选） | 环境变量 | 引导变量；同时用于 Compose 的 `${VAR}` 替换 |
 
 `app` 以 UID/GID `10001:10001` 运行，根文件系统只读（`read_only: true`），只允许写 `/data` 卷
@@ -54,7 +54,7 @@ Compose 中路径均相对 `deploy/` 解析：
 - **app 能出站访问 GitHub 与 LLM API**；需要代理时在登录后的设置页配置 `github_proxy` /
   `llm_proxy`（见第 5.4 节）。
 - 宿主机准备 `data/` 目录（第 3 节）和可选的 `deploy/.env`。
-- 对外访问端口可用：默认宿主机 `8000`（可用 `APP_PORT` 修改）；若对外暴露到公网，
+- 对外访问端口可用：默认宿主机 `34423`（可用 `APP_PORT` 修改）；若对外暴露到公网，
   HTTPS/域名/反向代理由外部独立进程负责。
 
 ## 2. 确认/拉取镜像（GHCR）
@@ -108,13 +108,13 @@ docker compose -f deploy/docker-compose.yml up -d
 ```bash
 docker compose -f deploy/docker-compose.yml ps
 docker inspect --format '{{.State.Health.Status}}' release-watch-app   # 应为 healthy
-curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 APP_PORT 请替换
+curl -fsS http://127.0.0.1:34423/healthz   # 默认宿主机端口 34423；改过 APP_PORT 请替换
 # 期望：{"status":"ok","version":"..."}（version 字段以实际实现为准）
 ```
 
 - compose 文件**没有 `build` 字段**；`docker compose up -d` 只使用远端镜像。
   不要执行 `docker compose build`、`docker compose up --build` 或 `docker build`。
-- 只发布 app 的 HTTP 端口（`${APP_PORT:-8000}:8000`）；没有其他服务或端口。
+- 只发布 app 的 HTTP 端口（`${APP_PORT:-34423}:8000`）；没有其他服务或端口。
 - 停止并保留数据：`docker compose -f deploy/docker-compose.yml down`（`data/` 与 `.env` 保留）。
 
 ### 2.4 本地直接验证镜像（不使用 Compose）
@@ -127,14 +127,14 @@ docker run --rm \
   --user 10001:10001 \
   --security-opt no-new-privileges:true \
   -v "$PWD/data:/data" \
-  -p 8000:8000 \
+  -p 34423:8000 \
   -e APP_HOST=0.0.0.0 -e APP_PORT=8000 \
   -e APP_DATA_DIR=/data -e FRONTEND_DIST=/app/static \
   -e TZ=Asia/Shanghai -e APP_TZ=Asia/Shanghai \
   ghcr.io/zsrs2577/github-release-watch:v0.2.0
 
 # 另一个终端
-curl -fsS http://127.0.0.1:8000/healthz
+curl -fsS http://127.0.0.1:34423/healthz
 docker inspect --format '{{.State.Health.Status}}' release-watch-local
 ```
 
@@ -160,7 +160,7 @@ sudo chmod 700 data
 
 ### 3.2 deploy/.env（可选）
 
-`deploy/.env` 是**可选的**：不创建时全部使用默认值（端口 8000、时区 `Asia/Shanghai`、镜像标签
+`deploy/.env` 是**可选的**：不创建时全部使用默认值（宿主机端口 34423、时区 `Asia/Shanghai`、镜像标签
 `dev`），首次启动由应用在 `/data` 自动生成管理员密码、TOTP 密钥与主密钥文件。
 
 需要自定义（固定镜像标签、修改端口、指定 `APP_MASTER_KEY`、自定义管理员密码等）时：
@@ -178,7 +178,7 @@ chmod 600 deploy/.env
   2. 通过 `env_file` 注入 app 容器。
   修改 `.env` 后要执行 `docker compose -f deploy/docker-compose.yml up -d` 重建容器才生效
   （仅 `restart` 不会重新注入环境变量）。
-- **`APP_PORT` 的含义**：在 Compose 中它只是**宿主机发布端口**（`ports: "${APP_PORT:-8000}:8000"`）；
+- **`APP_PORT` 的含义**：在 Compose 中它只是**宿主机发布端口**（`ports: "${APP_PORT:-34423}:8000"`）；
   容器内应用端口由 compose 固定为 `8000`，与镜像 `HEALTHCHECK` 和端口映射目标一致。
   修改 `APP_PORT=9000` 后访问 `http://<host>:9000/`。
 - **`$` 值必须用单引号包裹**：例如 `APP_PASSWORD_HASH='$argon2id$v=19$...'`。未加引号时
@@ -326,7 +326,7 @@ docker exec -it release-watch-app python -m app.cli totp show
 docker exec -it release-watch-app python -m app.cli totp reset
 ```
 
-随后在浏览器打开 `http://<宿主机>:8000/`（默认端口；改过 `APP_PORT` 则用对应端口；也可使用
+随后在浏览器打开 `http://<宿主机>:34423/`（默认端口；改过 `APP_PORT` 则用对应端口；也可使用
 外部独立反代提供的 HTTPS 地址），
 使用管理员密码 + TOTP 登录。
 
@@ -442,7 +442,7 @@ docker compose -f deploy/docker-compose.yml logs -f --tail=200 app
 sudo ls -l data/logs
 # 健康状态与健康检查
 docker inspect --format '{{.State.Health.Status}}' release-watch-app
-curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 APP_PORT 请替换
+curl -fsS http://127.0.0.1:34423/healthz   # 默认宿主机端口 34423；改过 APP_PORT 请替换
 ```
 
 - 镜像健康检查探测 `http://127.0.0.1:8000/healthz`（HTTP 200 且 `"status":"ok"`），
@@ -460,7 +460,7 @@ curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 
 | `proxyconnect tcp ...` 或代理连接失败 | 代理地址不可达：在宿主机 `curl -x http://192.168.4.5:7897 -sSI https://ghcr.io/v2/` 验证；检查 drop-in 路径与 `systemctl restart docker` |
 | 容器 `unhealthy` / 反复重启 / 启动失败 | 先看 `docker compose -f deploy/docker-compose.yml logs --tail=200 app`：常见为 `/data` 权限错误、`APP_MASTER_KEY` 格式错误（必须 base64 32 字节）、`APP_PASSWORD` 长度不足 12、端口被占用或环境变量格式错误 |
 | `PermissionError` / `unable to open database file`（`/data` 下） | 宿主机 `data/` 属主不是 10001：`sudo chown -R 10001:10001 data && sudo chmod 700 data` 后 `up -d` |
-| `Bind for 0.0.0.0:8000 failed: port is already allocated` | 宿主机 8000 被占用：在 `deploy/.env` 设置 `APP_PORT=9000` 后 `up -d`（容器内仍为 8000）；注意 shell 中导出的 `APP_PORT` 优先于 `.env` |
+| `Bind for 0.0.0.0:34423 failed: port is already allocated` | 宿主机 34423 被占用：在 `deploy/.env` 设置 `APP_PORT=9000` 后 `up -d`（容器内仍为 8000）；注意 shell 中导出的 `APP_PORT` 优先于 `.env` |
 | 修改 `.env` 后容器环境变量没变 | 需要 `docker compose -f deploy/docker-compose.yml up -d` 重建容器；`restart` 不会重新注入环境变量 |
 | `The "argon2id" variable is not set` 警告且 `APP_PASSWORD_HASH` 被截断 | `.env` 中含 `$` 的值未加单引号：改为 `APP_PASSWORD_HASH='$argon2id$...'` |
 | 登录后 OAuth 回调错误 / `redirect_uri` 不匹配 | 检查设置页 `public_base_url` 与 GitHub OAuth App 的回调地址是否为 `<public_base_url>/api/github/oauth/callback`；外部 HTTPS 反代需传递 `X-Forwarded-Proto`/`X-Forwarded-Host` 并开启 `trust_proxy_headers` |
@@ -488,7 +488,7 @@ curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 
   - `smoke`：`needs: image`，用 `GITHUB_TOKEN` 登录 GHCR，按**版本标签**与**完整 sha 标签**拉取刚
     推送的镜像；创建 named volume 并先用一次性 root 容器把卷内 `/data` 交给 `10001:10001`，
     再以 `--read-only --tmpfs /tmp --user 10001:10001 --security-opt no-new-privileges:true`
-    启动容器，轮询 `http://127.0.0.1:18000/healthz` 直到 HTTP 200 且 `status == "ok"`；
+    启动容器，轮询 `http://127.0.0.1:34423/healthz` 直到 HTTP 200 且 `status == "ok"`；
     失败时打印容器日志，最后清理容器与卷。
 - 权限：工作流默认 `contents: read`；`image` 额外 `packages: write`，`smoke` 额外 `packages: read`；
   全程只用内置 `GITHUB_TOKEN`，**不需要任何 GitHub Secrets**。
@@ -510,8 +510,8 @@ curl -fsS http://127.0.0.1:8000/healthz   # 默认宿主机端口 8000；改过 
 
 - **容器**：非 root（`10001:10001`）、根文件系统只读、`/tmp` tmpfs、`no-new-privileges`；
   只发布 HTTP 端口。默认发布到宿主机所有网卡；若外部反代与 app 同机，可把 compose 的
-  `ports` 改为 `"127.0.0.1:${APP_PORT:-8000}:8000"` 以仅监听本机（自行修改，当前交付按
-  `${APP_PORT:-8000}:8000` 发布）。
+  `ports` 改为 `"127.0.0.1:${APP_PORT:-34423}:8000"` 以仅监听本机（自行修改，当前交付按
+  `${APP_PORT:-34423}:8000` 发布）。
 - **镜像**：不包含任何密钥、密码或 `.env` 文件；业务变量只在运行时通过 `.env`/环境变量注入；依赖按
   `backend/uv.lock` 与 `frontend/package-lock.json` 锁定，不安装 dev 依赖。
 - **数据**：`data/` 权限 700、属主 10001；`deploy/.env` 权限 600 且不入库；初始密码文件与 TOTP
@@ -544,7 +544,7 @@ PY
 
 - 需要 Docker Compose v2.24+（可选 `env_file` 的 `required: false` 字段）；
 - 镜像仅 `linux/amd64`，未构建 `linux/arm64`；
-- `APP_PORT` 在 Compose 中只影响宿主机发布端口，容器内固定监听 `8000`；
+- `APP_PORT` 在 Compose 中只影响宿主机发布端口（默认 34423），容器内固定监听 `8000`；
 - 本项目只提供标准 HTTP 服务；HTTPS、域名、反向代理与证书由外部独立进程负责，不提供其配置；
 - CLI 已实现：`migrate`、`password show|reset|hash`（别名 `password-hash`）、
   `totp show|reset`、`import-legacy <dir>`、`export <dir>`；`totp show` 输出 Base32 密钥与 otpauth URI 两行，

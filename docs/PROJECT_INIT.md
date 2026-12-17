@@ -430,7 +430,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - **应用镜像**：根目录 `Dockerfile` 多阶段构建：Node 24 构建 `frontend/dist`；Python 3.14 + uv 0.13.6 安装后端依赖；运行阶段复制 venv、后端与静态文件，非 root UID 10001，包含 `git`（用于 `git ls-remote`），健康检查 `/healthz`，`CMD ["python","-m","app"]`。
 - **CI/CD**：GitHub Actions 在 push（`dev`/`main`）、tag 与 PR 上运行后端测试、前端 type-check/build；随后构建并推送镜像到 `ghcr.io/<owner>/<repo>`，标签包含分支名/版本号/commit SHA（`main` 另加 `latest`）。PR 可仅构建不推送。推送后可在 CI 内拉取镜像做 `/healthz` 冒烟。
-- **部署**：`deploy/docker-compose.yml` 只包含 `app` 一个服务，`image: ghcr.io/zsrs2577/github-release-watch:<tag>`，不包含 `build`；挂载 `../data:/data`，映射 `${APP_PORT:-8000}:8000`；环境变量通过 `deploy/.env` 注入（可从 [env.example](../deploy/env.example) 复制）。
+- **部署**：`deploy/docker-compose.yml` 只包含 `app` 一个服务，`image: ghcr.io/zsrs2577/github-release-watch:<tag>`，不包含 `build`；挂载 `../data:/data`，映射 `${APP_PORT:-34423}:8000`；环境变量通过 `deploy/.env` 注入（可从 [env.example](../deploy/env.example) 复制）。
 - **HTTPS/反代**：本项目不包含 OpenResty/证书；公网部署时由外部反向代理终止 TLS 并转发到 app 的 HTTP 端口；如需 OAuth/Secure Cookie，设置 `public_base_url` 并在反代传递 `X-Forwarded-Proto`/`X-Forwarded-Host`、开启 `trust_proxy_headers`。
 - **镜像拉取代理**：如果本机/服务器直接拉取 GHCR 受限，使用代理 `http://192.168.4.5:7897`（按 Docker/系统方式配置）；CI 运行在 GitHub 托管 runner 上，不依赖该内网代理。具体命令见 [deploy/README.md](../deploy/README.md)。
 - **备份**：`data/` + `deploy/.env`（含 `APP_MASTER_KEY`）；恢复后验证登录与 `/healthz`。升级前备份，迁移自动执行。
