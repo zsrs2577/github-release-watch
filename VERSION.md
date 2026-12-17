@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.4.1**（dev-dev 分支，0.4.x 开发线）
+当前版本：**0.4.2**（dev-dev 分支，0.4.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -92,6 +92,18 @@
 ## 版本变更记录
 
 ### 0.4.x（当前开发线）
+
+- **0.4.2**（dev-dev）：**新增 GitHub OAuth 配置教程子路由与设置页入口**。
+
+  · 新增 `/settings/github-oauth-guide` 教程子路由：说明 OAuth App 与 GitHub App 的区别及正确入口，
+    涵盖创建表单字段、回调地址、Client ID/Secret、取消过期 token、scope（`read:user` / `repo`）、
+    `public_base_url`、代理与连接步骤、常见错误排错及官方文档来源；
+  · 教程页面读取当前设置，实时展示当前回调地址与 OAuth 配置状态；
+  · 设置页 GitHub OAuth 面板顶部新增「配置教程」按钮，可直接跳转教程；
+  · 明确提示当前版本未实现 refresh token：当前创建页仍可取消 `Expire user access tokens`，
+    但 GitHub 官方文档说明自 2027-01-05 起新注册的 OAuth App 仅支持 8 小时过期的用户访问令牌；
+  · 仅本地 dev-dev 开发，本轮不推送远端，也不更新运行中的 0.4.0 容器；前端类型检查与构建通过；
+  · 版本 0.4.2。
 
 - **0.4.1**（dev-dev）：**本地测试实例启动与 0.4.0 发布验证**。
 
