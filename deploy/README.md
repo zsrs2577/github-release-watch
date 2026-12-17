@@ -91,6 +91,8 @@ Compose 中路径均相对 `deploy/` 解析：
 
 - GitHub Actions 流程内使用内置 `GITHUB_TOKEN` 登录 GHCR，不需要配置任何 GitHub Secrets；
   首次推送后可在 GitHub 仓库的 Packages 页面设置包的可见性（public/private）与访问权限。
+  `.github/workflows/ci.yml` 的镜像 job 在推送后会以 best-effort 方式尝试用 `GITHUB_TOKEN`
+  把包设为 public；成功时可直接匿名拉取，失败时按上一节登录或手动在 Packages 页面设为 public。
 - 登录凭据只保存在运行 Docker 命令的用户下；不要把 PAT 写入 `deploy/.env`、脚本或仓库。
 
 ### 2.3 拉取并启动

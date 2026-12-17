@@ -92,7 +92,7 @@ uv run python -m app.cli totp reset
 ghcr.io/zsrs2577/github-release-watch:<tag>
 ```
 
-`<tag>` 可为分支名（`dev` / `main`）、版本号、`sha-<commit>`；`main` 同时发布 `latest`。本地/服务器**不要** `docker build`，只拉取远端镜像：
+`<tag>` 可为分支名（`dev` / `main`）、版本号（如 `0.2.0`）、git tag（如 `v0.2.0`）或 `sha-<commit>`；`main` 同时发布 `latest`。本地/服务器**不要** `docker build`，只拉取远端镜像：
 
 ```bash
 cd deploy
@@ -112,7 +112,8 @@ curl http://127.0.0.1:8000/healthz
 
 ## CI/CD
 
-- `.github/workflows/ci.yml`：push 到 `dev`/`main`、tag、PR 触发；运行后端 pytest（Python 3.14 + uv 0.13.6）与前端 type-check/build；非 PR 的 push 构建并推送 GHCR 镜像；push 后使用 `GITHUB_TOKEN` 拉取刚推送的镜像做 `/healthz` 容器冒烟。
+- `.github/workflows/ci.yml`：push 到 `dev`/`main`、tag（如 `v0.2.0`）、PR 触发；运行后端 pytest（Python 3.14 + uv 0.13.6）与前端 type-check/build；非 PR 的 push 构建并推送 GHCR 镜像；push 后使用 `GITHUB_TOKEN` 拉取刚推送的镜像做 `/healthz` 容器冒烟。
+- 首次推送时工作流会以 best-effort 方式尝试用 `GITHUB_TOKEN` 把 GHCR 包设为 public；若失败，在仓库 Packages 页面手动设置，或按部署说明 `docker login ghcr.io` 后拉取。
 - 本地不构建镜像；需要验证镜像时等待 CI 推送后拉取。
 
 ## 设置项与默认值
