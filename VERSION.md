@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.4.0**（dev 分支，0.4.0 开发线起点）
+当前版本：**0.4.1**（dev-dev 分支，0.4.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -92,6 +92,20 @@
 ## 版本变更记录
 
 ### 0.4.x（当前开发线）
+
+- **0.4.1**（dev-dev）：**本地测试实例启动与 0.4.0 发布验证**。
+
+  · `dev` 0.4.0 已推送；GitHub Actions 运行 `49997285436` 全部成功（5 个作业，0 annotations），
+    `ghcr.io/zsrs2577/github-release-watch:0.4.0` 可匿名拉取；
+  · 本地测试实例（`temp/container-test`，不进版本库）已从 0.3.0 升级到 0.4.0 并运行在
+    `127.0.0.1:34423`，`/healthz` 返回 `{"status":"ok","version":"0.4.0"}`；数据目录保留，
+    管理员密码与 TOTP 密钥跨版本保持不变；
+  · 已实际验证管理员密码 + TOTP 登录（HTTP 200，authenticated=true）；测试产生的会话已清理；
+    自动生成的管理员密码、TOTP 密钥/URI 与 master.key 保存在测试目录 `data/` 与
+    `CREDENTIALS.txt`（权限 600，不入库）；
+  · 对外端口 34423 已统一（生产 Compose 默认、CI smoke、测试目录和部署文档）；容器内仍监听
+    8000，本地开发默认仍为 8000；
+  · 版本 0.4.1。
 
 - **0.4.0**（dev）：**结束 0.3.x 开发线，合并 dev-dev 并进入 0.4.0**。
 
