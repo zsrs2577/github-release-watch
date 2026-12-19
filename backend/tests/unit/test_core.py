@@ -330,8 +330,8 @@ def test_migrations_and_fts(tmp_path: Path) -> None:
     try:
         assert current_version(engine) == 0
         applied = apply_migrations(engine)
-        assert applied == [1, 2]
-        assert current_version(engine) == latest_version() == 2
+        assert applied == [1, 2, 3]
+        assert current_version(engine) == latest_version() == 3
         assert apply_migrations(engine) == []
         # FTS5 trigram 可用
         from sqlalchemy import text
@@ -372,7 +372,7 @@ def test_logging_redaction_and_file(tmp_path: Path) -> None:
 
 
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 43
+    assert len(SETTING_KEYS) == 45
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES
@@ -383,6 +383,8 @@ def test_settings_specs_consistency() -> None:
     assert DEFAULT_VALUES["review_auto_approve_enabled"] is False
     assert DEFAULT_VALUES["review_auto_approve_min_confidence"] == "high"
     assert DEFAULT_VALUES["review_auto_approve_skip_high_risk"] is True
+    assert DEFAULT_VALUES["review_auto_retry_enabled"] is True
+    assert DEFAULT_VALUES["review_auto_retry_max_rounds"] == 0
 
 
 def test_search_index_text() -> None:

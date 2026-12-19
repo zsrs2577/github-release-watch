@@ -244,6 +244,8 @@ github-release-watch/
 | `review_auto_approve_enabled` | false | 启用自动通过；关闭时所有版本都需要人工处理 |
 | `review_auto_approve_min_confidence` | `high` | `low` / `medium` / `high`；审核置信度达到门槛才自动通过 |
 | `review_auto_approve_skip_high_risk` | true | 带 breaking / security / major 风险标记的版本保留人工审核；关闭后仅按置信度判断 |
+| `review_auto_retry_enabled` | true | 失败审核自动重试；只对 LLM 输出校验、上游请求失败/超时等已知可重试错误生效 |
+| `review_auto_retry_max_rounds` | 0 | 自动重新入队轮次上限；0 表示持续重试；成功后重置，手动重新审核也重置 |
 
 **认证与会话**
 
@@ -324,6 +326,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 新仓库创建后 `next_check_at` 设为当前时间附近，首次抓取按 `baseline_entries`（仓库覆盖或全局默认）把最近版本入库并标记 `is_baseline`；之后的抓取把缺失版本入库。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。
 - 失败任务按 `job_max_attempts` 重试（退避），最终失败写入 run error 与仓库 `last_error`。任务租约 10 分钟，重启后回收过期的 running 任务。
+- 失败审核（`audits.status=failed`）若错误属于已知可重试类型（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务重试耗尽后按 `review_auto_retry_enabled` 与 `review_auto_retry_max_rounds` 自动重新入队；自动重试成功后轮次清零，手动重审也会清零。
 - `source_strategy`：`auto`（默认）、`releases`、`tags`、`changelog`；`channel`：`stable` 过滤预发布，`any` 全部保留。
 - 手动检查：`POST /api/repos/{id}/check`；回填：`POST /api/repos/{id}/backfill`（elevate）重新拉取正文/补审缺失版本。
 
@@ -355,7 +358,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ### 9.5 自动审核联动
 
 - 新版本入库后，若 `llm_auto_audit=true` 且 LLM 已配置（base_url + model + api_key），为有正文的版本入队 `audit_release`；无正文或无 LLM 配置时跳过，并在 run meta 记录原因。
-- 审核任务完成后更新 audits；失败按任务重试，重试耗尽标记 `audits.status=failed` 并写 `error`。
+- 审核任务完成后更新 audits；LLM 输出校验失败属于可重试错误，按任务重试；任务重试耗尽后标记 `audits.status=failed` 并写 `error`，随后由失败审核自动重试机制按规则重新入队。
 
 ## 10. LLM 审核
 
@@ -384,7 +387,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - `high_risk` 为 risk 任一项为 true；批量通过时跳过 high_risk（必须单条人工确认），页面标红。
 - 渲染 Markdown：`## <version> · <date>` + 分类条目 + 发布页链接；无可见变更时标注「无明显用户可见变更」。`draft_md` 即时渲染，`final_md` 可人工编辑。
 - 提示词文件 `backend/app/prompts/audit_v1.py`（或等价版本化文件），`prompt_version="audit_v1"` 写入 audits 与 llm_calls；规则变更递增版本。
-- 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；校验失败带错误重试一次，仍失败置 `failed`；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
+- 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；单次任务内校验失败带错误重试一次，仍失败抛 `AuditValidationError` 并按任务级规则自动重试；任务级重试耗尽后标记 `failed`，再由调度器按失败审核自动重试设置重新入队；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
 - 缓存：key=`sha256(prompt_version|model|input_hash|schema_version)`，命中 `llm_cache` 直接复用，不重复计费。
 - 预算：最近 24 小时 `llm_calls` token 总数超过 `llm_daily_token_budget`（>0 时）则停止自动审核/拒绝手动审核入队；记录用量。
 - 成本：按可选 `llm_price_input_per_million` / `llm_price_output_per_million` 估算 `cost_usd`，未配置为 0。
@@ -394,6 +397,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
 - 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、置信度达到门槛且未触发高风险保护，直接转为 `approved` 并写入 `review_note`；保存三项自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
+- 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。
 - 搜索：FTS5 索引仓库名、版本、原文、草稿、定稿；`GET /api/search` 支持 q、repo、日期范围、分页；草稿/定稿/原文更新或 release 删除时同步更新索引。
@@ -423,7 +427,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - `/reports`、`/reports/:date`：日报列表/详情/下载。
 - `/search`：全文��索，仓库/日期筛选。
 - `/runs`：运行记录与错误、触发方式、延迟数。
-- `/settings`：分组设置表单（仓库与调度、GitHub OAuth、LLM、待审与自动通过、认证与会话、其它）；右侧悬浮树形目录支持按分组/字段快速跳转与滚动高亮；密钥只写；LLM 测试；GitHub 连接/断开（弹窗）；管理员密码来源与生成；TOTP 状态；保存后实时生效；敏感字段触发 elevate 弹窗。
+- `/settings`：分组设置表单（仓库与调度、GitHub OAuth、LLM、待审与自动通过、认证与会话、其它）；待审与自动通过组包含失败审核自动重试开关与轮次上限；右侧悬浮树形目录支持按分组/字段快速跳转与滚动高亮；密钥只写；LLM 测试；GitHub 连接/断开（弹窗）；管理员密码来源与生成；TOTP 状态；保存后实时生效；敏感字段触发 elevate 弹窗。
 - `/audit-log`：审计日志分页。
 - `/oauth/github`：OAuth 弹窗回跳结果页，`postMessage` 给设置页后关闭。
 

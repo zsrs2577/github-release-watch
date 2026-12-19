@@ -11,8 +11,9 @@ import httpx
 import pytest
 
 from app.core.timeutil import utcnow
-from app.db.models import Audit, Job, LlmCall, Release, Setting
+from app.db.models import Audit, Job, LlmCall, Release, Repo, Setting
 from app.services import jobs as jobs_service
+from app.services import llm as llm_service
 from conftest import auth_headers, create_repo, login, seed_release
 
 
@@ -311,29 +312,146 @@ def test_audit_validation_retry_then_success(app_factory) -> None:
         assert [c.prompt_tokens for c in calls] == [100, 150]
 
 
-def test_audit_validation_fails_twice_marks_failed(app_factory) -> None:
+def test_audit_validation_auto_retries_then_fails_at_max_attempts(app_factory) -> None:
     bad = httpx.Response(200, json={"choices": [{"message": {"content": "这不是 JSON"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
-    mock = LlmMock(responses=[bad, bad])
+    mock = LlmMock(responses=[bad, bad, bad, bad])
     client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
     headers, rid, vid = _setup(client, settings)
+    client.put("/api/settings", headers=headers, json={"job_max_attempts": 2})
     job_id = _enqueue_and_tick(client, vid)
-    assert len(mock.calls) == 2  # 校验重试一次后放弃，不再走任务级重试（永久失败）
-    with client.app.state.runtime.session() as db:
+    runtime = client.app.state.runtime
+    # 校验在单次任务内重试一次后仍失败：现在属于可重试错误，任务自动排队重试
+    assert len(mock.calls) == 2
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        assert audit.error is None
+        assert audit.draft_md is None
+        job = db.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.attempts == 1
+        assert job.last_error and "校验失败" in job.last_error
+        calls = db.query(LlmCall).all()
+        assert len(calls) == 2
+        assert all(c.status == "success" for c in calls)
+    # 使任务重试立即可用，第二次仍失败 → 达到最大尝试次数，标记失败
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        job.available_at = utcnow() - timedelta(seconds=1)
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
         audit = db.query(Audit).filter(Audit.release_id == vid).first()
         assert audit.status == "failed"
         assert audit.error and "校验失败" in audit.error
         assert audit.draft_md is None
         job = db.get(Job, job_id)
         assert job.status == "failed"
-        assert job.attempts == 1
+        assert job.attempts == 2
         assert job.last_error
-        calls = db.query(LlmCall).all()
-        assert len(calls) == 2
-        assert all(c.status == "success" for c in calls)
+        assert len(db.query(LlmCall).all()) == 4
     # failed 进入复核队列
     reviews = client.get("/api/reviews", params={"status": "failed"}).json()
     assert reviews["total"] == 1
     assert reviews["items"][0]["error"]
+
+
+def test_audit_validation_failure_auto_requeues_without_manual_action(app_factory) -> None:
+    bad = httpx.Response(200, json={"choices": [{"message": {"content": "这不是 JSON"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    mock = LlmMock(responses=[bad, bad], default=_ok_response(_result()))
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={"job_max_attempts": 1, "scheduler_enabled": True},
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        repo = db.get(Repo, rid)
+        repo.next_check_at = utcnow() + timedelta(days=1)
+        db.flush()
+    _enqueue_and_tick(client, vid)
+    # tick 内自动重入队的任务 available_at 略晚于本轮 now，下一次调度领取执行
+    client.app.state.scheduler.tick(wait=True)
+    assert len(mock.calls) == 3  # 失败一次（2 次校验调用）后，自动重试任务成功
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "draft"
+        assert audit.error is None
+        assert audit.auto_retry_round == 0  # 成功后重置自动重试计数
+        jobs = db.query(Job).order_by(Job.id.asc()).all()
+        assert [job.status for job in jobs] == ["failed", "done"]
+        assert jobs_service.get_job_payload(jobs[0]).get("trigger") == "manual"
+        assert jobs_service.get_job_payload(jobs[1]).get("trigger") == "auto_retry"
+        assert jobs[1].attempts == 1
+
+
+def test_audit_auto_retry_respects_max_rounds(app_factory) -> None:
+    bad = httpx.Response(200, json={"choices": [{"message": {"content": "这不是 JSON"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    mock = LlmMock(responses=[bad, bad, bad, bad])
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={"job_max_attempts": 1, "scheduler_enabled": True, "review_auto_retry_max_rounds": 1},
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        repo = db.get(Repo, rid)
+        repo.next_check_at = utcnow() + timedelta(days=1)
+        db.flush()
+    _enqueue_and_tick(client, vid)
+    client.app.state.scheduler.tick(wait=True)
+    assert len(mock.calls) == 4
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.error and "校验失败" in audit.error
+        assert audit.auto_retry_round == 1
+        jobs = db.query(Job).order_by(Job.id.asc()).all()
+        assert [job.status for job in jobs] == ["failed", "failed"]
+        assert [jobs_service.get_job_payload(job).get("trigger") for job in jobs] == ["manual", "auto_retry"]
+        assert jobs_service.get_active_job(db, jobs_service.JOB_AUDIT, jobs_service.audit_dedupe_key(vid)) is None
+
+
+def test_audit_auto_retry_can_be_disabled(app_factory) -> None:
+    bad = httpx.Response(200, json={"choices": [{"message": {"content": "这不是 JSON"}}], "usage": {"prompt_tokens": 5, "completion_tokens": 1}})
+    mock = LlmMock(responses=[bad, bad])
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "job_max_attempts": 1,
+            "scheduler_enabled": True,
+            "review_auto_retry_enabled": False,
+        },
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        repo = db.get(Repo, rid)
+        repo.next_check_at = utcnow() + timedelta(days=1)
+        db.flush()
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit.status == "failed"
+        assert audit.auto_retry_round == 0
+        jobs = db.query(Job).order_by(Job.id.asc()).all()
+        assert [job.status for job in jobs] == ["failed"]
+
+
+def test_auto_retryable_audit_failure_classification() -> None:
+    assert llm_service.is_auto_retryable_audit_failure("LLM 输出校验失败：模型输出 JSON 解析失败")
+    assert llm_service.is_auto_retryable_audit_failure("LLM 请求超时: timeout")
+    assert llm_service.is_auto_retryable_audit_failure("LLM 上游错误 HTTP 502: bad gateway")
+    assert not llm_service.is_auto_retryable_audit_failure("LLM 未配置完整（需要 base_url、model 与 api_key）")
+    assert not llm_service.is_auto_retryable_audit_failure("LLM 每日 token 预算已用尽")
+    assert not llm_service.is_auto_retryable_audit_failure(None)
 
 
 def test_audit_upstream_retry_within_call(app_factory) -> None:

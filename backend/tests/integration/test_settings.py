@@ -47,6 +47,8 @@ EXPECTED_VALUE_KEYS = {
     "review_auto_approve_enabled",
     "review_auto_approve_min_confidence",
     "review_auto_approve_skip_high_risk",
+    "review_auto_retry_enabled",
+    "review_auto_retry_max_rounds",
     "session_days",
     "session_max_days",
     "elevate_minutes",
@@ -91,6 +93,8 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["review_auto_approve_enabled"] is False
     assert body["values"]["review_auto_approve_min_confidence"] == "high"
     assert body["values"]["review_auto_approve_skip_high_risk"] is True
+    assert body["values"]["review_auto_retry_enabled"] is True
+    assert body["values"]["review_auto_retry_max_rounds"] == 0
     assert body["values"]["session_days"] == 30
     assert body["values"]["session_max_days"] == 90
     assert body["values"]["elevate_minutes"] == 5
@@ -179,6 +183,8 @@ def test_update_non_sensitive_and_persist(client, settings) -> None:
         "review_auto_approve_enabled": True,
         "review_auto_approve_min_confidence": "medium",
         "review_auto_approve_skip_high_risk": False,
+        "review_auto_retry_enabled": False,
+        "review_auto_retry_max_rounds": 5,
         "session_days": 7,
         "session_max_days": 14,
         "elevate_minutes": 3,
@@ -221,6 +227,8 @@ def test_update_partial_keeps_other_values(client, settings) -> None:
         {"default_source_strategy": "rss"},
         {"repo_check_jitter_percent": 31},
         {"llm_temperature": 3},
+        {"review_auto_retry_max_rounds": -1},
+        {"review_auto_retry_max_rounds": 101},
         {"timezone": "Mars/Olympus"},
         {"llm_base_url": "ftp://llm"},
         {"llm_base_url": "http://example.com/v1"},
