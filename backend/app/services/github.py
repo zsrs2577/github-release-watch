@@ -111,6 +111,7 @@ class FetchDiscovery:
     versions: list[RemoteVersion] = field(default_factory=list)
     route: str = "none"
     partial: bool = False
+    auth_failed: bool = False
     errors: dict[str, str] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
     fetched_count: int = 0
@@ -697,6 +698,22 @@ def discover_remote_versions(
     discovery = FetchDiscovery()
     releases: list[RemoteVersion] = []
     tag_versions: list[RemoteVersion] = []
+    active_token = token
+
+    def call_api(fn: Any) -> Any:
+        """带 token 的 API 调用遇到 401 时，自动以匿名方式重试一次并标记授权失效。"""
+
+        nonlocal active_token
+        try:
+            return fn(active_token)
+        except UpstreamHttpError as exc:
+            if exc.status_code != 401 or not active_token:
+                raise
+            discovery.auth_failed = True
+            discovery.errors["oauth_auth"] = sanitize_message(exc)
+            discovery.notes["oauth_auth_error"] = sanitize_message(exc)
+            active_token = None
+            return fn(None)
 
     def git_tags() -> tuple[list[RemoteVersion] | None, str]:
         tags, detail = git_ls_remote(
@@ -750,17 +767,19 @@ def discover_remote_versions(
             if not releases:
                 raise UpstreamError("CHANGELOG 未解析出任何版本")
         elif strategy == "tags":
-            if token:
+            if active_token:
                 try:
-                    tag_versions = discover_tags_api(
-                        runtime,
-                        client,
-                        repo.owner,
-                        repo.repo,
-                        token=token,
-                        api_base=api_base,
-                        web_base=web_base,
-                        retries=retries,
+                    tag_versions = call_api(
+                        lambda api_token: discover_tags_api(
+                            runtime,
+                            client,
+                            repo.owner,
+                            repo.repo,
+                            token=api_token,
+                            api_base=api_base,
+                            web_base=web_base,
+                            retries=retries,
+                        )
                     )
                     discovery.route = "api"
                 except UpstreamError as exc:
@@ -780,15 +799,17 @@ def discover_remote_versions(
             releases = tag_versions
         elif strategy == "releases":
             try:
-                releases = discover_releases_api(
-                    runtime,
-                    client,
-                    repo.owner,
-                    repo.repo,
-                    token=token,
-                    api_base=api_base,
-                    web_base=web_base,
-                    retries=retries,
+                releases = call_api(
+                    lambda api_token: discover_releases_api(
+                        runtime,
+                        client,
+                        repo.owner,
+                        repo.repo,
+                        token=api_token,
+                        api_base=api_base,
+                        web_base=web_base,
+                        retries=retries,
+                    )
                 )
                 discovery.route = "api"
             except UpstreamError as exc:
@@ -807,15 +828,17 @@ def discover_remote_versions(
         else:  # auto
             api_ok = False
             try:
-                releases = discover_releases_api(
-                    runtime,
-                    client,
-                    repo.owner,
-                    repo.repo,
-                    token=token,
-                    api_base=api_base,
-                    web_base=web_base,
-                    retries=retries,
+                releases = call_api(
+                    lambda api_token: discover_releases_api(
+                        runtime,
+                        client,
+                        repo.owner,
+                        repo.repo,
+                        token=api_token,
+                        api_base=api_base,
+                        web_base=web_base,
+                        retries=retries,
+                    )
                 )
                 api_ok = True
             except UpstreamError as exc:
@@ -823,17 +846,19 @@ def discover_remote_versions(
                 discovery.notes["releases_api_error"] = sanitize_message(exc)
             if api_ok:
                 tags_via = None
-                if token:
+                if active_token:
                     try:
-                        tag_versions = discover_tags_api(
-                            runtime,
-                            client,
-                            repo.owner,
-                            repo.repo,
-                            token=token,
-                            api_base=api_base,
-                            web_base=web_base,
-                            retries=retries,
+                        tag_versions = call_api(
+                            lambda api_token: discover_tags_api(
+                                runtime,
+                                client,
+                                repo.owner,
+                                repo.repo,
+                                token=api_token,
+                                api_base=api_base,
+                                web_base=web_base,
+                                retries=retries,
+                            )
                         )
                         tags_via = "api"
                     except UpstreamError as exc:
@@ -876,7 +901,11 @@ def discover_remote_versions(
                 if not atom_ok or git_result is None:
                     discovery.partial = True
                 if not atom_ok and git_result is None:
-                    raise UpstreamError("releases API、Atom 与 tag 列表均抓取失败")
+                    summary = github_error_summary(discovery)
+                    raise UpstreamError(
+                        "releases API、Atom 与 tag 列表均抓取失败"
+                        + (f"（{summary}）" if summary else "")
+                    )
     finally:
         if owns_client:
             client.close()

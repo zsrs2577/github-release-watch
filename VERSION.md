@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.7.1**（dev-dev 分支，0.7.x 开发线）
+当前版本：**0.7.2**（dev-dev 分支，0.7.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -21,7 +21,7 @@
 > `dev` 已合并 `0.1.x`、`0.2.x`、`0.3.x`、`0.4.x`、`0.5.x` 与 `0.6.x` 开发线（`0.4.2` 新增 GitHub OAuth
 > 配置教程子路由与设置页入口，`0.4.3` 修复网络请求期间占用 SQLite 写锁导致页面卡死的缺陷，
 > `0.5.2` 新增待审队列自动通过与设置页右侧悬浮树形目录，`0.6.2` 新增失败审核自动重试），版本号提升至
-> `0.7.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.7.2` 继续本地步进
+> `0.7.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.7.3` 继续本地步进
 > （不推送）。推送 `main` / `dev` 原则上须经用户确认；本次推送依据用户「审核如果是固定且已知的失败，
 > 要自动重试、不能等」的需求，沿用其「新容器通过 dev/main CI/CD 镜像制作并直接替换」的指示执行。
 
@@ -93,6 +93,22 @@
 ## 版本变更记录
 
 ### 0.7.x（当前开发线）
+
+- **0.7.2**（dev-dev）：**GitHub OAuth refresh token 自动续期与 401 回退（抓取失败修复）**。
+
+  · 定位 12-19 17:27/18:32 抓取失败：OAuth 授权在连接约 8 小时后 GitHub API 全部返回
+    `401 Bad credentials`，旧版本仅保存 access token、没有 refresh token，无法续期；同时段抓取出网又遇到
+    TLS 中断，导致 Releases API、Atom 与 git 三类回退全部失败；
+  · 回调新增保存 refresh token（独立加密 secret `github_oauth_refresh_token`）与
+    `expires_at`/`refresh_token_expires_at`；抓取前在 access token 到期前 5 分钟使用 refresh token 自动续期，
+    轮换 refresh token；续期被明确拒绝时清除本地授权，临时网络错误保留凭据；
+  · Releases/Tags API 带 token 返回 401 时当次自动以匿名 API 重试并清理失效 token；全来源失败时错误
+    信息包含各来源具体原因（例如 `releases_api: HTTP 401 ...；atom: 网络错误 ...`）；
+  · 设置页 OAuth 面板显示 token 到期时间与“自动续期：已启用/未启用”；教程更新为可保持
+    Expire user access tokens 默认勾选；旧连接需重新授权一次以启用续期；
+  · 测试：新增 OAuth 回调 refresh token/过期时间、自动续期轮换、refresh 被拒清理、API 401 匿名回退与
+    失效 token 清理用例；后端 169 测试通过，前端 `vue-tsc`/Vite build 通过；
+  · 版本 0.7.2。
 
 - **0.7.1**（dev-dev）：**0.7.0 发布与失败审核自动重试验证**。
 

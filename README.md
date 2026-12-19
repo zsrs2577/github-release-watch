@@ -8,7 +8,7 @@
 
 - **版本监控**：GitHub REST API（GitHub OAuth 认证优先）抓取全部 releases，并用 tags 补全所有版本；API 受限时回退 Atom / `git ls-remote`；支持 `auto` / `releases` / `tags` / `changelog` 来源策略。
 - **调度**：每仓库默认 **60 分钟** 检查一次（±抖动），支持逐仓库覆盖间隔；手动检查、回填、暂停/启用、并发上限、任务租约与失败重试、失败退避；参数在设置页实时调整。
-- **GitHub OAuth**：设置页弹窗授权 GitHub OAuth App；access token 与 client secret 只在服务端加密存储；用于认证 GitHub API 避免限额与风控；未授权时自动回退公开抓取。
+- **GitHub OAuth**：设置页弹窗授权 GitHub OAuth App；access token、refresh token 与 client secret 只在服务端加密存储；支持 token 到期前自动续期，并在 401 时自动回退匿名 API / 公开抓取，避免 OAuth 过期导致定时抓取失败。
 - **LLM 审核**：只支持 OpenAI 兼容 **chat completions**；中文摘要、核心变更筛选、证据与置信度、破坏性/安全/大版本风险标记；结构化 JSON 校验、重试、缓存、token 预算与调用记录。
 - **人工复核与自动通过**：原文与中文草稿/定稿对照；通过、驳回、重审、批量操作；高风险版本禁止批量通过；可按置信度门槛与高风险保护规则自动通过；校验失败、上游网络失败等已知可重试错误的审核会自动重新入队；通过后才进入 changelog 与日报。
 - **报告与搜索**：仓库 changelog、按日报告（Markdown 下载）、SQLite FTS5 全文搜索。

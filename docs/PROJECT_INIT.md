@@ -13,7 +13,7 @@
 | 3 | 大模型只支持 chat 协议 | 只实现 OpenAI 兼容 `POST /chat/completions`，不再实现 Anthropic/Responses 等适配 |
 | 4 | 项目不处理 OpenResty / HTTPS | 本项目只提供标准 HTTP 服务并自行托管前端；TLS、域名、反向代理由外部独立进程负责；删除 OpenResty 配置 |
 | 5 | UI 库选 Naive UI | 前端全面采用 Vue 3 + Naive UI |
-| 6 | 支持 GitHub 授权避免风控，弹窗授权，凭据保存服务端 | GitHub OAuth App 弹窗流程；client secret 与 access token 加密保存数据库；抓取优先走认证 GitHub API |
+| 6 | 支持 GitHub 授权避免风控，弹窗授权，凭据保存服务端 | GitHub OAuth App 弹窗流程；client secret、access token 与 refresh token 加密保存数据库；过期前自动续期；抓取优先走认证 GitHub API |
 | 7 | 密码可直接生成，推荐密码管理器保管，保留环境变量自定义 | 首次启动无环境变量覆盖时自动生成管理员密码并写入 0600 文件，仅存 Argon2 哈希；支持设置页/CLI 重置；`APP_PASSWORD` / `APP_PASSWORD_HASH` 可覆盖 |
 | 8 | 充分使用 GitHub CI/CD，避免本地构建，远端拉取镜像测试，必要时走代理 | GitHub Actions 执行测试、多阶段构建并推送 GHCR；部署侧 `docker compose` 只拉取镜像；本地拉取受限时使用 `http://192.168.4.5:7897` 代理 |
 
@@ -51,7 +51,7 @@
 | 后端 | Python 3.14 + FastAPI + Uvicorn（单 worker）+ SQLAlchemy 2.x + SQLite（WAL），uv 管理 |
 | 前端 | Vue 3 + Vite + TypeScript + **Naive UI** + Vue Router + Pinia + markdown-it + DOMPurify + dayjs |
 | 登录 | 管理员密码（Argon2；默认自动生成落盘，环境变量可覆盖）+ TOTP；会话 Cookie + CSRF；敏感操作 elevate |
-| GitHub 授权 | GitHub OAuth App 弹窗授权；client secret 与 access token 加密存服务端；优先使用认证 GitHub REST API |
+| GitHub 授权 | GitHub OAuth App 弹窗授权；client secret、access token 与 refresh token 加密存服务端；过期前自动续期；优先使用认证 GitHub REST API |
 | 密码管理 | 首次启动无环境变量时生成随机密码，写 `/data/admin_password`（0600），数据库只存 Argon2 哈希；推荐把密码存入密码管理器；`APP_PASSWORD` / `APP_PASSWORD_HASH` 可覆盖 |
 | LLM | 仅 OpenAI 兼容 **chat completions** 协议；结构化 JSON 输出；不编造、不关键词过滤 |
 | 设置 | 数据库设置表 + 网页设置页；修改后实时生效；仓库检查默认 60 分钟，可逐仓库覆盖 |
@@ -286,9 +286,10 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 管理员在设置页填写 GitHub OAuth App 的 Client ID / Client Secret（secret 加密存储），并查看回调地址 `${public_base_url}/api/github/oauth/callback`（`public_base_url` 未设置时按请求推导）。在 GitHub OAuth App 中登记该回调地址。
 - 前端点击「连接 GitHub」：`POST /api/github/oauth/start`（需 elevate）生成绑定当前会话、10 分钟过期的 HMAC state，返回 GitHub authorize URL；前端用 `window.open` 弹出授权页。
-- GitHub 回调 `GET /api/github/oauth/callback?code=&state=`：校验 state 与当前会话；用 client id/secret/code 换取 access token（`Accept: application/json`，POST `https://github.com/login/oauth/access_token`）；调用 `GET https://api.github.com/user` 获取登录名/头像；token 经 AES-GCM 加密写入 `secrets`（name=`github_oauth_token`，meta 记录 login/avatar/scopes/connected_at）。随后重定向到前端 `/oauth/github?github=ok|error`，该页面 `postMessage` 给打开它的设置页并关闭，支持非弹窗访问时展示结果。
+- GitHub 回调 `GET /api/github/oauth/callback?code=&state=`：校验 state 与当前会话；用 client id/secret/code 换取 token（`Accept: application/json`，POST `https://github.com/login/oauth/access_token`）；调用 `GET https://api.github.com/user` 获取登录名/头像；access token 经 AES-GCM 加密写入 `secrets`（name=`github_oauth_token`，meta 记录 login/avatar/scopes/connected_at，若 GitHub 返回过期时间则记录 `expires_at`/`refresh_token_expires_at`）；refresh token 单独加密写入 `github_oauth_refresh_token`。随后重定向到前端 `/oauth/github?github=ok|error`，该页面 `postMessage` 给打开它的设置页并关闭，支持非弹窗访问时展示结果。
+- OAuth token 续期：抓取前若 access token 距过期不足 5 分钟且存在 refresh token，则 POST `https://github.com/login/oauth/access_token`（`grant_type=refresh_token`）自动续期并轮换 refresh token，更新 `expires_at`；续期被明确拒绝（如 refresh token 失效）时清除本地授权，网络临时失败则保留凭据、本次回退匿名并下次重试。旧版本未保存 refresh token 的连接升级后需重新连接一次。
 - 断开：`POST /api/github/oauth/disconnect`（elevate）删除 token 与 meta。
-- 抓取优先使用 OAuth token 调用 GitHub REST API（5000 次/小时）；token 失效/未连接时回退公开抓取策略。token 不返回给前端，不写入日志。
+- 抓取优先使用 OAuth token 调用 GitHub REST API（5000 次/小时）；Releases/Tags API 带 token 返回 401 时，当次自动以匿名方式重试并清理失效的 access/refresh token；token 未连接、失效或额度不可用时回退公开抓取策略。token 不返回给前端，不写入日志；设置页显示 token 到期时间与“自动续期：已启用/未启用”。
 - 授权 scope 由 `github_oauth_scopes` 控制，默认 `read:user`；私有仓库需要 `repo`（或更小权限）并重新授权。
 
 ## 8. 数据模型（SQLite）

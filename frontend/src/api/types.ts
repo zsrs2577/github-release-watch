@@ -118,6 +118,8 @@ export interface GitHubOAuthStatus {
   avatar_url: string | null
   scopes: string | null
   connected_at: string | null
+  expires_at: string | null
+  refresh_supported: boolean
   callback_url: string
 }
 

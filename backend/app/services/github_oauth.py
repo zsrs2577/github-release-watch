@@ -8,7 +8,7 @@ import hmac
 import json
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,15 +16,17 @@ from sqlalchemy.orm import Session
 
 from ..core.errors import AppError
 from ..core.logging import get_logger
-from ..core.timeutil import to_iso, utcnow
+from ..core.timeutil import parse_iso, to_iso, utcnow
 from . import auth, secrets as secrets_service, settings as settings_service
 from .github import build_http_client, resolve_proxy, sanitize_message, request_http
 
 logger = get_logger("github_oauth")
 
 TOKEN_SECRET_NAME = "github_oauth_token"
+REFRESH_SECRET_NAME = "github_oauth_refresh_token"
 CLIENT_SECRET_NAME = "github_oauth_client_secret"
 STATE_TTL_SECONDS = 600
+REFRESH_SKEW_SECONDS = 300
 
 
 class OAuthError(Exception):
@@ -102,6 +104,8 @@ def oauth_status(db: Session, runtime: Any, callback: str) -> dict[str, Any]:
         "avatar_url": meta.get("avatar_url") if connected else None,
         "scopes": meta.get("scopes") if connected else None,
         "connected_at": meta.get("connected_at") if connected else None,
+        "expires_at": meta.get("expires_at") if connected else None,
+        "refresh_supported": connected and secrets_service.has_secret(db, REFRESH_SECRET_NAME),
         "callback_url": callback,
     }
 
@@ -150,8 +154,8 @@ def _exchange_code(
     proxy: str | None,
     timeout: float,
     retries: int,
-) -> tuple[str, str]:
-    """用 code 换 access token；返回 ``(access_token, scope)``。"""
+) -> dict[str, Any]:
+    """用 code 换 token；返回 GitHub 响应（含可选的 refresh_token 与 expires_in）。"""
 
     token_url = runtime.config.github_oauth_base.rstrip("/") + "/login/oauth/access_token"
     with build_http_client(runtime, proxy=proxy, timeout=timeout) as client:
@@ -175,9 +179,155 @@ def _exchange_code(
         if not isinstance(data, dict) or not data.get("access_token"):
             error = data.get("error_description") or data.get("error") if isinstance(data, dict) else ""
             raise OAuthError("GitHub 授权失败" + (f"：{sanitize_message(error, 120)}" if error else ""))
-        token = str(data["access_token"])
-        scope = str(data.get("scope") or "")
-        return token, scope
+        return {
+            "access_token": str(data["access_token"]),
+            "scope": str(data.get("scope") or ""),
+            "refresh_token": str(data["refresh_token"]) if data.get("refresh_token") else None,
+            "expires_in": _positive_int(data.get("expires_in")),
+            "refresh_token_expires_in": _positive_int(data.get("refresh_token_expires_in")),
+        }
+
+
+def _positive_int(value: Any) -> int | None:
+    try:
+        number = int(value)
+    except (TypeError, ValueError):
+        return None
+    return number if number > 0 else None
+
+
+def _refresh_access_token(
+    runtime: Any,
+    *,
+    client_id: str,
+    client_secret: str,
+    refresh_token: str,
+    proxy: str | None,
+    timeout: float,
+    retries: int,
+) -> dict[str, Any]:
+    """用 refresh token 换新 access token；OAuth 明确拒绝时抛 OAuthError，网络错误向上抛出。"""
+
+    token_url = runtime.config.github_oauth_base.rstrip("/") + "/login/oauth/access_token"
+    with build_http_client(runtime, proxy=proxy, timeout=timeout) as client:
+        response = request_http(
+            client,
+            "POST",
+            token_url,
+            retries=retries,
+            headers={"Accept": "application/json", "User-Agent": "github-release-watch/0.1"},
+            data={
+                "client_id": client_id,
+                "client_secret": client_secret,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+            accept_statuses=(400, 401),
+        )
+    try:
+        data = response.json()
+    except ValueError:
+        raise OAuthError("GitHub 授权续期失败（响应格式异常）") from None
+    if not isinstance(data, dict) or not data.get("access_token"):
+        error = data.get("error_description") or data.get("error") if isinstance(data, dict) else ""
+        raise OAuthError("GitHub 授权续期失败" + (f"：{sanitize_message(error, 120)}" if error else ""))
+    return data
+
+
+def _clear_oauth_tokens(runtime: Any) -> bool:
+    """清除 access/refresh token（调用方保证不处于需要保留事务的网络请求中）。"""
+
+    with runtime.session() as db:
+        removed = invalidate_access_token(db, runtime)
+    return removed
+
+
+def invalidate_access_token(db: Session, runtime: Any) -> bool:
+    """删除已失效的 access token 与 refresh token，使后续请求回退到匿名接口。"""
+
+    removed = False
+    for name in (TOKEN_SECRET_NAME, REFRESH_SECRET_NAME):
+        if secrets_service.delete_secret(db, name):
+            removed = True
+    if removed:
+        logger.warning("GitHub OAuth 授权已失效，已清除本地 token；需要时请在设置页重新连接 GitHub")
+        db.flush()
+    return removed
+
+
+def ensure_valid_access_token(runtime: Any) -> str | None:
+    """返回可用 access token；临近过期时用 refresh token 自动续期，失效时清理并回退匿名。"""
+
+    with runtime.session() as db:
+        token = secrets_service.get_secret_value(db, runtime, TOKEN_SECRET_NAME, touch=True)
+        if not token:
+            return None
+        meta = secrets_service.get_secret_meta(db, TOKEN_SECRET_NAME)
+        expires_at = parse_iso(meta.get("expires_at"))
+        if expires_at is None:
+            # 旧版授权或不过期的 OAuth App：沿用现有 token，401 时由抓取链路自动回退匿名接口。
+            return token
+        if utcnow() < expires_at - timedelta(seconds=REFRESH_SKEW_SECONDS):
+            return token
+        refresh_token = secrets_service.get_secret_value(db, runtime, REFRESH_SECRET_NAME)
+        if not refresh_token:
+            logger.warning("GitHub OAuth access token 即将过期且没有 refresh token，已清除授权并回退匿名接口")
+            invalidate_access_token(db, runtime)
+            return None
+        values = settings_service.get_effective_values(db)
+        client_id = str(values.get("github_oauth_client_id") or "").strip()
+        client_secret = secrets_service.get_secret_value(db, runtime, CLIENT_SECRET_NAME)
+        proxy = resolve_proxy(values)
+        timeout = float(values.get("github_request_timeout_seconds", 20))
+        retries = int(values.get("github_request_retries", 2))
+    if not client_id or not client_secret:
+        logger.warning("GitHub OAuth 客户端配置不完整，无法续期；本次回退匿名接口")
+        return None
+    try:
+        data = _refresh_access_token(
+            runtime,
+            client_id=client_id,
+            client_secret=client_secret,
+            refresh_token=refresh_token,
+            proxy=proxy,
+            timeout=timeout,
+            retries=retries,
+        )
+    except OAuthError as exc:
+        logger.warning("GitHub OAuth 续期被拒绝，已清除授权：%s", sanitize_message(exc))
+        _clear_oauth_tokens(runtime)
+        return None
+    except Exception as exc:  # noqa: BLE001 - 网络类错误保留凭据，下次抓取再续期
+        logger.warning("GitHub OAuth 续期暂不可用（保留凭据）：%s", sanitize_message(exc))
+        return None
+    new_access = str(data["access_token"])
+    new_refresh = str(data["refresh_token"]) if data.get("refresh_token") else None
+    expires_in = _positive_int(data.get("expires_in"))
+    refresh_expires_in = _positive_int(data.get("refresh_token_expires_in"))
+    now = utcnow()
+    with runtime.session() as db:
+        merged = secrets_service.get_secret_meta(db, TOKEN_SECRET_NAME)
+        merged["token_refreshed_at"] = to_iso(now)
+        if expires_in:
+            merged["expires_at"] = to_iso(now + timedelta(seconds=expires_in))
+        else:
+            merged.pop("expires_at", None)
+        if refresh_expires_in:
+            merged["refresh_token_expires_at"] = to_iso(now + timedelta(seconds=refresh_expires_in))
+        if data.get("scope"):
+            merged["scopes"] = str(data["scope"])
+        secrets_service.set_secret(db, runtime, TOKEN_SECRET_NAME, new_access, meta=merged)
+        if new_refresh:
+            secrets_service.set_secret(
+                db,
+                runtime,
+                REFRESH_SECRET_NAME,
+                new_refresh,
+                meta={"expires_at": merged.get("refresh_token_expires_at")},
+            )
+        db.flush()
+    logger.info("GitHub OAuth access token 已自动续期")
+    return new_access
 
 
 def handle_callback(
@@ -208,7 +358,7 @@ def handle_callback(
     timeout = float(values.get("github_request_timeout_seconds", 20))
     retries = int(values.get("github_request_retries", 2))
     try:
-        token, granted_scope = _exchange_code(
+        token_data = _exchange_code(
             runtime,
             client_id=client_id,
             client_secret=client_secret,
@@ -223,14 +373,34 @@ def handle_callback(
     except Exception as exc:  # noqa: BLE001
         logger.warning("GitHub OAuth 回调上游失败：%s", sanitize_message(exc))
         raise OAuthError("GitHub 授权失败，请稍后重试") from None
+    token = str(token_data["access_token"])
+    granted_scope = str(token_data.get("scope") or "")
     login, avatar_url = _fetch_user(runtime, token, proxy=resolve_proxy(values), timeout=timeout, retries=retries)
+    now = utcnow()
     meta = {
         "login": login,
         "avatar_url": avatar_url,
         "scopes": granted_scope or str(values.get("github_oauth_scopes") or ""),
-        "connected_at": to_iso(utcnow()),
+        "connected_at": to_iso(now),
     }
+    expires_in = _positive_int(token_data.get("expires_in"))
+    refresh_expires_in = _positive_int(token_data.get("refresh_token_expires_in"))
+    if expires_in:
+        meta["expires_at"] = to_iso(now + timedelta(seconds=expires_in))
+    if refresh_expires_in:
+        meta["refresh_token_expires_at"] = to_iso(now + timedelta(seconds=refresh_expires_in))
     secrets_service.set_secret(db, runtime, TOKEN_SECRET_NAME, token, meta=meta)
+    refresh_token = token_data.get("refresh_token")
+    if refresh_token:
+        secrets_service.set_secret(
+            db,
+            runtime,
+            REFRESH_SECRET_NAME,
+            str(refresh_token),
+            meta={"expires_at": meta.get("refresh_token_expires_at")},
+        )
+    else:
+        secrets_service.delete_secret(db, REFRESH_SECRET_NAME)
     db.flush()
     return meta
 
@@ -269,4 +439,7 @@ def _fetch_user(
 
 
 def disconnect(db: Session, runtime: Any) -> bool:
-    return secrets_service.delete_secret(db, TOKEN_SECRET_NAME)
+    removed = bool(secrets_service.delete_secret(db, TOKEN_SECRET_NAME))
+    if secrets_service.delete_secret(db, REFRESH_SECRET_NAME):
+        removed = True
+    return removed

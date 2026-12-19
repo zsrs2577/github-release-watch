@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..core.logging import get_logger
 from ..core.timeutil import to_iso, utcnow
 from ..db.models import Audit, Job, Release, Repo, Run
-from . import github, jobs, llm, search, secrets as secrets_service, settings as settings_service
+from . import github, github_oauth, jobs, llm, search, settings as settings_service
 
 logger = get_logger("fetcher")
 
@@ -351,11 +351,14 @@ def execute_fetch_job(runtime: Any, job_id: int) -> None:
         backfill = bool(payload.get("backfill")) or trigger == "backfill"
         started_at = utcnow()
         values = settings_service.get_effective_values(db)
-        token = secrets_service.get_secret_value(db, runtime, "github_oauth_token", touch=True)
         db.flush()
-        # 释放 token touch 等写入产生的 SQLite 写锁，网络发现期间不得继续持有事务。
+        # 释放此前写入产生的 SQLite 写锁；token 续期与网络发现期间不得持有写事务。
         db.commit()
+        token = github_oauth.ensure_valid_access_token(runtime)
         discovery = github.discover_remote_versions(db, runtime, repo, values, token=token)
+        if discovery.auth_failed:
+            # Releases/Tags API 带 token 返回 401：匿名 API 已在本轮回退，清理失效授权供后续使用。
+            github_oauth.invalidate_access_token(db, runtime)
         process_fetch_result(
             db,
             runtime,

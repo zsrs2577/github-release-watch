@@ -161,7 +161,7 @@ async function copyCallback(): Promise<void> {
             </tr>
             <tr>
               <td>Expire user access tokens</td>
-              <td><strong>取消勾选</strong>（详见下方说明）</td>
+              <td>可保持默认勾选（详见下方说明）</td>
             </tr>
             <tr>
               <td>Enable Device Flow</td>
@@ -171,17 +171,18 @@ async function copyCallback(): Promise<void> {
         </table>
       </div>
       <n-alert
-        type="warning"
+        type="info"
         :bordered="false"
         class="guide-alert"
-        title="务必取消勾选 Expire user access tokens"
+        title="Expire user access tokens 可保持勾选（本版本支持自动续期）"
       >
-        本项目当前版本只保存 access token，没有实现 refresh token 刷新。GitHub 目前在新 OAuth App 上默认勾选
-        “Expire user access tokens”（部分页面写作 “Expire user authorization tokens”）；
-        如果保持勾选，access token 会在 8 小时后过期，需要重新连接。GitHub 官方文档还说明：
+        当前版本会保存 refresh token，并在 access token 到期前自动续期，无需再次手动连接。
+        因此可以保持 GitHub 默认勾选 “Expire user access tokens”（部分页面写作
+        “Expire user authorization tokens”），让授权更安全；如果创建页允许取消勾选，取消后 token
+        不过期，也同样可以正常使用。GitHub 官方文档说明：
         <strong>从 2027-01-05 起，新注册的 OAuth App 将只能使用会过期的用户访问令牌</strong>，
-        届时将无法取消该选项。如果创建页仍提供该选项，请取消；如果已经无法取消，当前版本只能重新连接
-        （或等待后续版本支持 refresh token）。
+        本版本已支持 refresh token 自动续期，不受该变化影响。如果旧版本连接时没有保存 refresh token，
+        升级后请在设置页重新连接一次以启用自动续期。
       </n-alert>
       <p class="guide-note">
         官方说明：
@@ -300,8 +301,9 @@ async function copyCallback(): Promise<void> {
           <code class="inline-code">repo</code> 并重新连接；检查 GitHub 授权页实际授予的 scopes。
         </li>
         <li>
-          <strong>约 8 小时后失效 / 401：</strong>OAuth App 的过期 token 已到期。检查 GitHub OAuth App 是否误勾选了
-          Expire user access tokens；当前版本没有 refresh token 自动续期能力。
+          <strong>约 8 小时后失效 / 401：</strong>当前版本会自动保存 refresh token 并在 access token
+          到期前续期。如果仍出现 401，可能是旧版本连接未保存 refresh token，或 refresh token 已过期/被撤销；
+          请在设置页重新连接一次。设置页的 OAuth 面板会显示 token 到期时间与“自动续期：已启用/未启用”。
         </li>
       </ul>
       <p class="guide-note">
