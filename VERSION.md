@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.8.0**（dev 分支，0.8.0 开发线起点）
+当前版本：**0.8.1**（dev-dev 分支，0.8.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -22,7 +22,7 @@
 > GitHub OAuth 配置教程子路由与设置页入口，`0.4.3` 修复网络请求期间占用 SQLite 写锁导致页面卡死的缺陷，
 > `0.5.2` 新增待审队列自动通过与设置页右侧悬浮树形目录，`0.6.2` 新增失败审核自动重试，`0.7.2` 修复
 > OAuth token 过期导致抓取 API 401 的问题并支持 refresh token 自动续期），版本号提升至 `0.8.0` 并推送
-> 远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.8.1` 继续本地步进（不推送）。
+> 远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.8.2` 继续本地步进（不推送）。
 > 推送 `main` / `dev` 原则上须经用户确认；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」与「分析并修复 12-19 抓取失败」的需求，沿用其「新容器通过 dev/main CI/CD 镜像制作并直接替换」
 > 的指示执行。
@@ -95,6 +95,23 @@
 ## 版本变更记录
 
 ### 0.8.x（当前开发线）
+
+- **0.8.1**（dev-dev）：**0.8.0 发布与 OAuth 续期/401 回退验证**。
+
+  · `dev` 0.8.0 已推送；GitHub Actions 运行 `50497586639` 成功（后端、前端、镜像构建推送、smoke
+    四个作业成功，PR-only 镜像作业按预期跳过，0 annotations）；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.8.0` digest 为
+    `sha256:03ab23e07aef5a68c2ff9f6039c0bce3d7e023132f06ce95c18c2283456a729d`；
+  · 本地测试容器已用该 CI 镜像替换并运行在 `127.0.0.1:34423`，`/healthz` 返回 0.8.0；数据、审核、
+    OAuth 授权与既有设置保留，无新增数据库迁移；
+  · 验证旧版无 refresh token 的过期授权：0.8.0 启动后触发仓库 1、2 抓取，均先用旧 token 调 API 得到
+    HTTP 401，随后当次自动改走匿名 API；仓库 2 走 `api` 成功，仓库 1 因匿名 API 当时触发 403 限流，
+    自动继续回退 `atom+git` 成功；失效的 `github_oauth_token` 自动清除，日志记录
+    “GitHub OAuth 授权已失效，已清除本地 token”；当前 fetch 任务 done 104 / failed 4（均为历史失败），
+    无活动任务；audits 仍 approved 25；部署后日志 0 ERROR/Traceback/写锁错误；
+  · 当前 GitHub OAuth 已断开，需要在设置页重新连接一次以获取 refresh token；之后 token 到期前 5 分钟
+    自动续期并轮换 refresh token；
+  · 前端构建产物包含 OAuth 到期时间/自动续期与更新后的教程；版本 0.8.1。
 
 - **0.8.0**（dev）：**结束 0.7.x 开发线，合并 dev-dev 并进入 0.8.0**。
 
