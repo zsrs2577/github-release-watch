@@ -180,6 +180,8 @@ onBeforeUnmount(() => {
             </a>
             <span v-else>—</span>
             · scopes：{{ props.status.scopes || '—' }} · 连接时间：{{ formatDateTime(props.status.connected_at) }}
+            <template v-if="props.status.expires_at"> · token 到期：{{ formatDateTime(props.status.expires_at) }}</template>
+            · 自动续期：{{ props.status.refresh_supported ? '已启用' : '未启用' }}
           </div>
           <div v-else class="muted small mt-4">
             未连接时抓取使用未认证公开接口；连接后优先使用 GitHub OAuth 授权的 REST API（更高配额、降低风控）。

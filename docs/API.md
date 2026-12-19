@@ -190,6 +190,8 @@ GitHub OAuth 仅用于 GitHub API 授权，不是本站登录方式。
   "avatar_url": "https://avatars.githubusercontent.com/...",
   "scopes": "read:user",
   "connected_at": "2026-12-17T01:40:00Z",
+  "expires_at": "2026-12-19T13:00:00Z",
+  "refresh_supported": true,
   "callback_url": "https://monitor.example.com/api/github/oauth/callback"
 }
 ```
@@ -200,13 +202,15 @@ GitHub OAuth 仅用于 GitHub API 授权，不是本站登录方式。
 |---|---|---|
 | GET `/api/github/oauth/status` | 当前 OAuth 状态 | 会话 |
 | POST `/api/github/oauth/start` | 创建 state 并返回 GitHub 授权地址，前端用 `window.open` 打开 | 会话 + CSRF + elevate；未配置 409 `GITHUB_OAUTH_NOT_CONFIGURED` |
-| GET `/api/github/oauth/callback?code=&state=` | GitHub 回调：换取 token、保存、302 到前端 `/oauth/github?github=ok\|error` | 需要当前会话 Cookie；state 必须绑定该会话且未过期；无需 CSRF |
-| POST `/api/github/oauth/disconnect` | 删除 access token 与元数据 | 会话 + CSRF + elevate |
+| GET `/api/github/oauth/callback?code=&state=` | GitHub 回调：换取 token（含 refresh token/过期时间）、保存、302 到前端 `/oauth/github?github=ok\|error` | 需要当前会话 Cookie；state 必须绑定该会话且未过期；无需 CSRF |
+| POST `/api/github/oauth/disconnect` | 删除 access token、refresh token 与元数据 | 会话 + CSRF + elevate |
 
 `POST /api/github/oauth/start` 响应：`{"authorize_url": "https://github.com/login/oauth/authorize?...", "state_expires_at": "..."}`。
 回调成功后浏览器跳转 `/oauth/github?github=ok`；失败跳转 `/oauth/github?github=error&message=<urlencoded>`。前端 `/oauth/github` 页面把结果 `postMessage` 给打开它的设置页（origin 限定同源）并关闭弹窗。
 
 GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默认 scope 为 `read:user`；私有仓库场景改 `github_oauth_scopes` 为 `read:user repo`（或等价最小权限）并重连。
+
+若 GitHub 返回 `refresh_token`/`expires_in`，服务端会加密保存 refresh token，并在 access token 到期前 5 分钟自动续期；续期被拒或 API 返回 401 时清除失效授权、当次回退匿名 API。会在抓取前尝试续期，无需手动操作；`refresh_supported` 表示当前连接是否保存了 refresh token，旧版本建立的连接需重新授权一次。
 
 ## 5. 仓库
 

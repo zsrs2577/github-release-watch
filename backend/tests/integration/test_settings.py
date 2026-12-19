@@ -142,6 +142,8 @@ def test_settings_response_structure(client, settings) -> None:
         "avatar_url",
         "scopes",
         "connected_at",
+        "expires_at",
+        "refresh_supported",
         "callback_url",
     }
     assert oauth["callback_url"].endswith("/api/github/oauth/callback")

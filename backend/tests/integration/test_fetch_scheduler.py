@@ -13,7 +13,7 @@ from typing import Any
 import httpx
 
 from app.core.timeutil import utcnow
-from app.db.models import Audit, Job, LlmCall, Release, Repo, Run
+from app.db.models import Audit, Job, LlmCall, Release, Repo, Run, Secret
 from app.services import jobs as jobs_service
 from app.services import secrets as secrets_service
 from conftest import auth_headers, create_repo, login, seed_release
@@ -70,6 +70,7 @@ class FakeGitHub:
         fail_atom: bool = True,
         git_tags: list[str] | None = None,
         git_fail: bool = False,
+        reject_token: bool = False,
         fail_user: bool = False,
         slow_repos: set[str] | None = None,
     ) -> None:
@@ -83,6 +84,7 @@ class FakeGitHub:
         self.fail_atom = fail_atom
         self.git_tags = git_tags if git_tags is not None else []
         self.git_fail = git_fail
+        self.reject_token = reject_token
         self.fail_user = fail_user
         self.slow_repos = slow_repos or set()
         self.requests: list[str] = []
@@ -100,6 +102,8 @@ class FakeGitHub:
         path = request.url.path
         params = request.url.params
         if host == "api.github.com":
+            if self.reject_token and request.headers.get("authorization"):
+                return httpx.Response(401, json={"message": "Bad credentials"})
             for slow in self.slow_repos:
                 if path.startswith(f"/repos/{slow}/"):
                     time.sleep(0.25)
@@ -629,6 +633,7 @@ def test_fetch_auto_atom_and_git_fail_is_retryable_and_becomes_error_run(app_fac
         assert runs[0].status == "error"
         assert runs[0].route is None
         assert runs[0].error and "均抓取失败" in runs[0].error
+        assert "releases_api" in runs[0].error
         meta = json.loads(runs[0].meta_json)
         assert meta["permanent"] is False
         row = db.get(Repo, rid)
@@ -707,7 +712,47 @@ def test_fetch_tags_strategy_with_token_uses_tags_api(app_factory) -> None:
     # token 使用记录被更新
     with runtime.session() as db:
         token_meta = secrets_service.get_secret_meta(db, "github_oauth_token")
-        assert token_meta["login"] == "octocat"
+    assert token_meta["login"] == "octocat"
+
+
+def test_fetch_invalid_oauth_token_falls_back_to_anonymous_api(app_factory) -> None:
+    fake = FakeGitHub(
+        releases=[_release("v1.0.0", "body")],
+        git_tags=["v1.0.0"],
+        reject_token=True,
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        secrets_service.set_secret(
+            db,
+            runtime,
+            "github_oauth_token",
+            "gho-expired-legacy-token",
+            meta={"login": "octocat", "scopes": "read:user", "connected_at": "2026-12-17T11:21:41Z"},
+        )
+        secrets_service.set_secret(db, runtime, "github_oauth_refresh_token", "ghr-old", meta={})
+        db.flush()
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    runs = _runs(client)
+    assert len(runs) == 1
+    run = runs[0]
+    assert run.status == "success"
+    assert run.route == "api+git"
+    meta = json.loads(run.meta_json)
+    assert "HTTP 401" in meta["discovery_errors"]["oauth_auth"]
+    assert meta["created_versions"] == ["v1.0.0"]
+    assert "Bearer gho-expired-legacy-token" in fake.auth_headers
+    assert None in fake.auth_headers
+    assert fake.tag_api_calls == 0
+    with runtime.session() as db:
+        assert db.get(Secret, "github_oauth_token") is None
+        assert db.get(Secret, "github_oauth_refresh_token") is None
+    assert client.get("/api/github/oauth/status").json()["connected"] is False
 
 
 def test_fetch_network_call_releases_sqlite_write_lock(app_factory) -> None:
