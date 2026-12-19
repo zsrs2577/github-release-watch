@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..core.logging import get_logger
 from ..core.timeutil import to_iso, utcnow
 from ..db.models import Job, Repo
-from . import fetcher, github, jobs, llm, settings as settings_service
+from . import fetcher, github, jobs, llm, review, settings as settings_service
 
 logger = get_logger("scheduler")
 
@@ -22,10 +22,10 @@ PERMANENT_ERRORS = (
     llm.LLMNotConfigured,
     llm.LLMConfigError,
     llm.LLMBudgetExhausted,
-    llm.AuditValidationError,
 )
 RETRYABLE_ERRORS = (
     llm.LLMUpstreamError,
+    llm.AuditValidationError,
     github.UpstreamError,
     fetcher.FetchError,
 )
@@ -126,6 +126,13 @@ class Scheduler:
                     self._reclaim_expired(db, values, now)
                     if values.get("scheduler_enabled", True):
                         self._enqueue_due_repos(db, now)
+                        try:
+                            retried = review.enqueue_auto_retry_audits(db, now=now)
+                        except Exception:  # noqa: BLE001 - 自动重试失败不得阻塞调度
+                            logger.exception("失败审核自动重新入队异常")
+                        else:
+                            if retried:
+                                logger.info("自动重新入队 %s 条失败审核", retried)
                     claimed = self._claim_jobs(db, values, now)
                 self.last_tick_at = utcnow()
                 self.last_error = None

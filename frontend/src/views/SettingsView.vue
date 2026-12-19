@@ -679,6 +679,7 @@ onBeforeUnmount(() => {
         <n-alert type="info" :bordered="false" class="mb-12">
           启用后，新完成的审核会按置信度与风险条件自动通过；保存本组规则时也会立即对现有待审队列执行一次。
           高风险版本可通过下方开关决定是否保留人工审核。
+          失败审核的自动重试也会按已知可重试错误自动执行，轮次上限设为 0 时持续重试。
         </n-alert>
         <div class="settings-fields">
           <template v-for="field in reviewGroup.fields" :key="field.key">

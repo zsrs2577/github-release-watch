@@ -2,15 +2,19 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta
 from typing import Any
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from ..core.errors import AppError
+from ..core.logging import get_logger
 from ..core.timeutil import utcnow
 from ..db.models import Audit, Job, Release
 from . import jobs, llm, search, settings as settings_service
+
+logger = get_logger("review")
 
 AUTO_APPROVE_SETTING_KEYS = (
     "review_auto_approve_enabled",
@@ -152,6 +156,62 @@ def enqueue_reaudit(
         audit.status = "draft"
         audit.error = None
         audit.reviewed_at = None
+        audit.auto_retry_round = 0
         audit.updated_at = utcnow()
         db.flush()
     return job, created
+
+
+def enqueue_auto_retry_audits(db: Session, *, now: datetime | None = None) -> int:
+    """把已知可重试错误的失败审核自动重新入队，返回新入队数量。"""
+
+    values = settings_service.get_effective_values(db)
+    if not bool(values.get("review_auto_retry_enabled", True)):
+        return 0
+    max_rounds = int(values.get("review_auto_retry_max_rounds", 0) or 0)
+    audits = (
+        db.execute(select(Audit).where(Audit.status == "failed").order_by(Audit.id.asc()))
+        .scalars()
+        .all()
+    )
+    if not audits:
+        return 0
+    if not settings_service.llm_configured(db) or llm.budget_exhausted(db):
+        return 0
+    current = now or utcnow()
+    retried = 0
+    for audit in audits:
+        if not llm.is_auto_retryable_audit_failure(audit.error):
+            continue
+        release = db.get(Release, audit.release_id)
+        if release is None or not (release.raw_body or "").strip():
+            continue
+        if jobs.get_active_job(db, jobs.JOB_AUDIT, jobs.audit_dedupe_key(release.id)) is not None:
+            continue
+        round_no = int(audit.auto_retry_round or 0)
+        if max_rounds > 0 and round_no >= max_rounds:
+            continue
+        if round_no > 0 and audit.updated_at is not None:
+            delay = min(60 * (2 ** min(round_no - 1, 5)), 1800)
+            if current < audit.updated_at + timedelta(seconds=delay):
+                continue
+        job, created = jobs.enqueue_audit(db, release.id, "auto_retry", priority=1)
+        if not created:
+            continue
+        previous_error = audit.error or ""
+        audit.status = "draft"
+        audit.error = None
+        audit.reviewed_at = None
+        audit.auto_retry_round = round_no + 1
+        audit.updated_at = current
+        db.flush()
+        retried += 1
+        logger.info(
+            "审核 #%s（%s）因已知可重试错误自动重新入队，第 %s 轮，任务 #%s：%s",
+            audit.id,
+            release.version,
+            audit.auto_retry_round,
+            job.id,
+            previous_error,
+        )
+    return retried

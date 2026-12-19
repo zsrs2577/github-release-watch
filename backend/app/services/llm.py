@@ -60,6 +60,24 @@ class AuditValidationError(LLMError):
     """模型输出 JSON 校验失败（含一次重试后仍失败）。"""
 
 
+AUTO_RETRYABLE_AUDIT_FAILURE_PREFIXES = (
+    "LLM 输出校验失败",
+    "LLM 请求失败",
+    "LLM 请求超时",
+    "LLM 网络错误",
+    "LLM 上游错误",
+    "LLM 响应格式异常",
+    "LLM 响应内容为空",
+)
+
+
+def is_auto_retryable_audit_failure(error: str | None) -> bool:
+    """判断失败是否属于已知、可自动重试的审核错误。"""
+
+    text = (error or "").strip()
+    return any(text.startswith(prefix) for prefix in AUTO_RETRYABLE_AUDIT_FAILURE_PREFIXES)
+
+
 @dataclass
 class LLMConfig:
     base_url: str
@@ -460,6 +478,7 @@ def _apply_result(
     audit.tokens_out = int(tokens_out or 0)
     audit.cost_usd = float(cost_usd or 0.0)
     audit.error = None
+    audit.auto_retry_round = 0
     audit.review_note = None
     audit.reviewed_at = None
     audit.updated_at = now
@@ -653,6 +672,7 @@ def ensure_audit_row(db: Session, runtime: Any, release_id: int) -> Audit:
         tokens_out=0,
         cost_usd=0.0,
         error=None,
+        auto_retry_round=0,
         review_note=None,
         reviewed_at=None,
         created_at=now,

@@ -85,6 +85,8 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("review_auto_approve_enabled", "bool", False),
     _spec("review_auto_approve_min_confidence", "enum", "high", choices=("low", "medium", "high")),
     _spec("review_auto_approve_skip_high_risk", "bool", True),
+    _spec("review_auto_retry_enabled", "bool", True),
+    _spec("review_auto_retry_max_rounds", "int", 0, minimum=0, maximum=100),
     # ---------- 认证与会话 ----------
     _spec("session_days", "int", 30, minimum=1, maximum=365),
     _spec("session_max_days", "int", 90, minimum=1, maximum=3650),

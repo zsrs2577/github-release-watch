@@ -320,7 +320,7 @@ export const settingGroups: SettingGroupDef[] = [
     key: 'review',
     title: '待审与自动通过',
     description:
-      '定义待审队列的自动通过门槛：新审核完成时自动判断；保存本组规则时还会对现有待审队列应用一次。',
+      '定义待审队列的自动通过门槛与失败审核自动重试策略；新审核完成时自动判断，保存本组规则时会对现有待审队列应用一次。',
     fields: [
       {
         key: 'review_auto_approve_enabled',
@@ -344,6 +344,21 @@ export const settingGroups: SettingGroupDef[] = [
         label: '高风险版本保留人工审核',
         control: 'switch',
         description: '开启后，带 breaking / security / major 任一风险标记的版本不会自动通过；关闭则仅按置信度判断。',
+      },
+      {
+        key: 'review_auto_retry_enabled',
+        label: '失败审核自动重试',
+        control: 'switch',
+        description: '审核因 LLM 输出校验或上游网络错误最终失败后，自动重新入队，无需手动点击重新审核。',
+      },
+      {
+        key: 'review_auto_retry_max_rounds',
+        label: '自动重试轮次上限',
+        control: 'number',
+        min: 0,
+        max: 100,
+        unit: '轮',
+        description: '失败审核自动重新入队的次数；0 表示持续自动重试，直到成功或遇到未配置、预算耗尽等需要人工处理的问题。',
       },
     ],
   },
