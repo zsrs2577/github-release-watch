@@ -369,10 +369,6 @@ onMounted(() => {
         </n-card>
       </div>
 
-      <n-card title="最近运行" size="small" :bordered="true" class="mt-16">
-        <RunTable :runs="repo.recent_runs" :show-repo="false" expandable empty-text="暂无运行记录" />
-      </n-card>
-
       <n-card size="small" :bordered="true" class="mt-16">
         <template #header>
           <span>版本时间线</span>
@@ -477,6 +473,10 @@ onMounted(() => {
             />
           </div>
         </template>
+      </n-card>
+
+      <n-card title="最近运行" size="small" :bordered="true" class="mt-16">
+        <RunTable :runs="repo.recent_runs" :show-repo="false" expandable empty-text="暂无运行记录" />
       </n-card>
     </template>
   </div>
