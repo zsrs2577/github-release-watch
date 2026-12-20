@@ -466,7 +466,9 @@ def test_fetch_backfill_fills_bodies_and_enqueues_missing_or_failed_audits(app_f
     assert run.new_count == 0
     meta = json.loads(run.meta_json)
     assert meta["updated_versions"] == ["v1.0.0", "v1.1.0", "v1.2.0"]
-    assert meta["audit"]["enqueued"] == 2
+    assert meta["body_changed_versions"] == ["v1.0.0", "v1.1.0", "v1.2.0"]
+    assert meta["invalidated_audits"] == ["v1.2.0"]
+    assert meta["audit"]["enqueued"] == 3
     assert meta["audit"]["reused"] == 0
     assert meta["audit"]["skipped_reason"] is None
     with runtime.session() as db:
@@ -479,12 +481,59 @@ def test_fetch_backfill_fills_bodies_and_enqueues_missing_or_failed_audits(app_f
         audits = {a.release_id: a for a in db.query(Audit).all()}
         assert audits[v1].status == "draft"
         assert audits[v2].status == "draft"  # failed 被重新审核
-        assert audits[v3].status == "approved"
-        assert "已有审核" in audits[v3].final_md
+        assert audits[v3].status == "draft"  # 正文刷新后旧通过结果失效并重新审核
+        assert audits[v3].final_md is None
+        assert "回填审核结果" in (audits[v3].draft_md or "")
         row = db.get(Repo, rid)
         assert row.next_check_at.replace(microsecond=0) == future.replace(microsecond=0)  # 保留未来计划
         assert db.query(Job).filter(Job.status != "done").count() == 0
-        assert db.query(LlmCall).count() == 2
+        assert db.query(LlmCall).count() == 3
+
+
+def test_fetch_body_change_invalidates_approved_audit_without_llm(app_factory) -> None:
+    fake = FakeGitHub(
+        releases=[_release("v1.0.0", "完整的新正文，包含大量修复")],
+        git_tags=["v1.0.0"],
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client,
+        rid,
+        "v1.0.0",
+        raw_body="Atom 短正文",
+        body_source="atom",
+        audit_status="approved",
+        draft_md="## old draft",
+        final_md="## old final",
+        confidence="high",
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow() - timedelta(days=1)
+        row.last_version = "v1.0.0"
+        row.next_check_at = utcnow() + timedelta(hours=2)
+        jobs_service.enqueue_fetch(db, rid, "backfill", backfill=True)
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == "完整的新正文，包含大量修复"
+        audit = db.query(Audit).filter(Audit.release_id == release_id).first()
+        assert audit is not None
+        assert audit.status == "draft"
+        assert audit.draft_json is None and audit.draft_md is None and audit.final_md is None
+        assert audit.confidence is None
+        assert audit.review_note and audit.review_note.startswith("原文已更新")
+        run = db.query(Run).filter(Run.trigger == "backfill").order_by(Run.id.desc()).first()
+        meta = json.loads(run.meta_json)
+        assert meta["body_changed_versions"] == ["v1.0.0"]
+        assert meta["invalidated_audits"] == ["v1.0.0"]
+        assert meta["audit"]["skipped_reason"] == "llm_not_configured"
+        assert db.query(Job).filter(Job.kind == "audit_release").count() == 0
 
 
 # ---------------------------------------------------------------------------

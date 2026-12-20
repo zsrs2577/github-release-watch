@@ -234,6 +234,7 @@ def process_fetch_result(
     updated_versions: list[str] = []
     updated_ids: list[int] = []
     created: list[Release] = []
+    body_changed: list[Release] = []
     deferred: list[github.RemoteVersion] = []
     deferred_versions: list[str] = []
     baseline_truncated = 0
@@ -289,6 +290,7 @@ def process_fetch_result(
                     release.body_source = remote.body_source
                     release.refetch_attempts = 0
                     release.refetch_attempted_at = None
+                    body_changed.append(release)
                     changed = True
             if remote.published_at is not None and release.published_at is None:
                 release.published_at = remote.published_at
@@ -335,6 +337,48 @@ def process_fetch_result(
     else:
         meta["deferred_versions"] = []
 
+    # 已有版本原文发生变化时，旧审核结果立即失效并重新排队，避免“原文已更新但审核仍是旧结论”。
+    body_changed_ids = {release.id for release in body_changed}
+    invalidated_versions: list[str] = []
+    if body_changed:
+        changed_audits = _repo_release_audits(db, [release.id for release in body_changed])
+        for release in body_changed:
+            audit = changed_audits.get(release.id)
+            if audit is None:
+                continue
+            has_old_content = bool(
+                audit.draft_json
+                or audit.draft_md
+                or audit.final_md
+                or audit.confidence is not None
+                or audit.reviewed_at is not None
+            )
+            if audit.status not in ("approved", "rejected", "draft"):
+                continue
+            if audit.status == "draft" and not has_old_content:
+                continue
+            audit.status = "draft"
+            audit.draft_json = None
+            audit.draft_md = None
+            audit.final_md = None
+            audit.confidence = None
+            audit.high_risk = False
+            audit.risk_flags_json = json.dumps(
+                {"breaking": False, "security": False, "major": False},
+                ensure_ascii=False,
+            )
+            audit.error = None
+            audit.review_note = "原文已更新，旧审核已失效，待重新审核"
+            audit.reviewed_at = None
+            audit.auto_retry_round = 0
+            audit.updated_at = now
+            invalidated_versions.append(release.version)
+            search.reindex_release(db, release.id)
+        if invalidated_versions:
+            db.flush()
+        meta["body_changed_versions"] = [release.version for release in body_changed]
+        meta["invalidated_audits"] = invalidated_versions
+
     # 自动审核联动
     audit_meta: dict[str, Any] = {"enqueued": 0, "reused": 0, "skipped_no_body": [], "skipped_reason": None}
     auto_setting = bool(values.get("llm_auto_audit", True))
@@ -346,7 +390,17 @@ def process_fetch_result(
             audit = audit_rows.get(release.id)
             if not (release.raw_body or "").strip():
                 continue
-            if audit is None or audit.status == "failed":
+            has_blank_draft = (
+                audit is not None
+                and audit.status == "draft"
+                and not (audit.draft_json or audit.draft_md or audit.final_md)
+            )
+            if (
+                audit is None
+                or audit.status == "failed"
+                or release.id in body_changed_ids
+                or has_blank_draft
+            ):
                 audit_candidates.append(release)
     else:
         for release in created:
@@ -354,6 +408,9 @@ def process_fetch_result(
                 audit_candidates.append(release)
             else:
                 audit_meta["skipped_no_body"].append(release.version)
+        for release in body_changed:
+            if (release.raw_body or "").strip():
+                audit_candidates.append(release)
     for release in list(audit_candidates):
         if not (release.raw_body or "").strip():
             audit_meta["skipped_no_body"].append(release.version)
