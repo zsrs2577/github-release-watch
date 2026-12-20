@@ -362,6 +362,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 新版本入库后，若 `llm_auto_audit=true` 且 LLM 已配置（base_url + model + api_key），为有正文的版本入队 `audit_release`；无正文或无 LLM 配置时跳过，并在 run meta 记录原因。
 - 审核任务完成后更新 audits；LLM 输出校验失败属于可重试错误，按任务重试；任务重试耗尽后标记 `audits.status=failed` 并写 `error`，随后由失败审核自动重试机制按规则重新入队。
+- 原文更新联动：抓取/回填发现已有版本正文变化时，旧审核若处于 `approved`、`rejected` 或带内容的 `draft`，会立即重置为 `draft`，清空草稿/定稿/置信度/风险标记并记录备注「原文已更新，旧审核已失效，待重新审核」；正文变更版本会重新加入审核队列（回填触发无条件入队，普通抓取按自动审核设置），无 LLM 时保留待审而不是沿用旧通过结果。`run.meta` 记录 `body_changed_versions` 与 `invalidated_audits`。
 
 ## 10. LLM 审核
 

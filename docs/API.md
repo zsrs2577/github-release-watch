@@ -387,6 +387,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 - 失败审核若属于已知可重试错误（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务级重试耗尽后自动重新入队；审核先转为 `draft`（不再出现在 failed 队列），成功后回到正常流转；自动重试轮次与成功/手动重审后的重置规则见设置 `review_auto_retry_max_rounds`。
 - reaudit 响应 `{"job_id": 21, "enqueued": true}`；无正文 409 `NO_RELEASE_BODY`，LLM 未配置 409 `LLM_NOT_CONFIGURED`，预算耗尽 429 `LLM_BUDGET_EXHAUSTED`，已有进行中的审核任务时 `enqueued:false` 复用 job。
 - refetch 响应 `{"job_id": 21, "enqueued": true, "status": "queued", "repo_id": 1, "release_id": 5}`；已有进行中的仓库抓取任务时 `enqueued:false` 并复用之。
+- 抓取或回填发现已有版本正文发生变化时，旧审核结果立即失效并进入重新审核流程；运行记录 `meta` 中会出现 `body_changed_versions` 与 `invalidated_audits`。
 - 审核完成的 `draft_md`/`final_md` 会同步更新 FTS 索引。
 
 ### 复核队列（`GET /api/reviews`）
