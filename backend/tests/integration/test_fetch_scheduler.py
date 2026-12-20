@@ -14,6 +14,7 @@ import httpx
 
 from app.core.timeutil import utcnow
 from app.db.models import Audit, Job, LlmCall, Release, Repo, Run, Secret
+from app.services import fetcher
 from app.services import jobs as jobs_service
 from app.services import secrets as secrets_service
 from conftest import auth_headers, create_repo, login, seed_release
@@ -223,6 +224,7 @@ def test_fetch_api_plus_git_baseline_and_existing_rerun(app_factory) -> None:
     )
     client, settings = _open_github(app_factory, fake)
     headers = auth_headers(login(client, settings))
+    client.put("/api/settings", headers=headers, json={"version_refetch_max_attempts": 0})
     repo = create_repo(client, headers)
     rid = repo["id"]
     check = client.post(f"/api/repos/{rid}/check", headers=headers)
@@ -503,6 +505,7 @@ def test_fetch_auto_audit_chain_budget_and_disabled(app_factory) -> None:
     client, settings = _open_github(app_factory, fake, llm_transport=httpx.MockTransport(llm.handler))
     headers = auth_headers(login(client, settings))
     _configure_llm(client, headers)
+    client.put("/api/settings", headers=headers, json={"version_refetch_max_attempts": 0})
     repo = create_repo(client, headers)
     rid = repo["id"]
     client.post(f"/api/repos/{rid}/check", headers=headers)
@@ -1047,3 +1050,77 @@ def test_scheduler_thread_processes_due_repo(app_factory) -> None:
         status2 = client.get("/api/status").json()
         assert status2["scheduler"]["active_fetch"] == 0
         assert status2["scheduler"]["last_tick_at"] is not None
+
+
+def test_missing_body_auto_refetch_fills_body_and_resets_attempts(app_factory) -> None:
+    fake = FakeGitHub(releases=[_release("v1.0.0", "recovered body")], git_tags=["v1.0.0"])
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client, rid, "v1.0.0", raw_body="", body_source="tags", is_baseline=True
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow()
+        row.next_check_at = utcnow() + timedelta(hours=1)
+        db.flush()
+        assert fetcher.enqueue_refetch_missing_versions(db, runtime) == 1
+        job = db.query(Job).filter(Job.kind == "fetch_repo").order_by(Job.id.desc()).first()
+        assert job is not None and job.status == "queued"
+        payload = json.loads(job.payload_json)
+        assert payload["trigger"] == "backfill"
+        assert payload["backfill"] is True
+        release = db.get(Release, release_id)
+        assert release.refetch_attempts == 1
+        assert release.refetch_attempted_at is not None
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == "recovered body"
+        assert release.body_source == "api"
+        assert release.refetch_attempts == 0
+        assert release.refetch_attempted_at is None
+        assert fetcher.enqueue_refetch_missing_versions(db, runtime) == 0
+
+
+def test_missing_body_refetch_exhausted_enters_failed_review(app_factory) -> None:
+    fake = FakeGitHub(releases=[], git_tags=[])
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    response = client.put(
+        "/api/settings",
+        headers=headers,
+        json={"version_refetch_max_attempts": 1, "scheduler_enabled": False},
+    )
+    assert response.status_code == 200, response.text
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client, rid, "v1.0.0", raw_body="", body_source="tags", is_baseline=True
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow()
+        row.next_check_at = utcnow() + timedelta(hours=1)
+        db.flush()
+        assert fetcher.enqueue_refetch_missing_versions(db, runtime) == 1
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == ""
+        assert release.refetch_attempts == 1
+        assert db.query(Audit).filter(Audit.release_id == release_id).first() is None
+        # 重试次数耗尽 → 下一轮扫描转失败待审队列，不再继续自动入队
+        assert fetcher.enqueue_refetch_missing_versions(db, runtime) == 0
+        audit = db.query(Audit).filter(Audit.release_id == release_id).first()
+        assert audit is not None
+        assert audit.status == "failed"
+        assert audit.error and audit.error.startswith("正文为空：自动重新获取 1 次")
+        assert fetcher.enqueue_refetch_missing_versions(db, runtime) == 0
+        assert db.query(Job).filter(Job.kind == "fetch_repo", Job.status.in_(("queued", "running"))).count() == 0
+    failed = client.get("/api/reviews", params={"status": "failed"}).json()
+    assert any(item["release_id"] == release_id for item in failed["items"])

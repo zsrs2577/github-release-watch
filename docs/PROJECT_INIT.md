@@ -205,6 +205,7 @@ github-release-watch/
 | `llm_concurrency` | 2 | 1–8；全局 LLM 审核并发 |
 | `job_lease_seconds` | 600 | 60–3600；任务租约，过期 running 任务重启后回收 |
 | `job_max_attempts` | 3 | 1–10；失败任务重试次数 |
+| `version_refetch_max_attempts` | 2 | 0–10；正文缺失版本自动重新获取的最大轮数，0 表示不自动重试；耗尽后转入失败待审队列交人工处理 |
 
 **GitHub 与网络**
 
@@ -327,6 +328,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 新仓库创建后 `next_check_at` 设为当前时间附近，首次抓取按 `baseline_entries`（仓库覆盖或全局默认）把最近版本入库并标记 `is_baseline`；之后的抓取把缺失版本入库。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。
 - 失败任务按 `job_max_attempts` 重试（退避），最终失败写入 run error 与仓库 `last_error`。任务租约 10 分钟，重启后回收过期的 running 任务。
+- 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。
 - 失败审核（`audits.status=failed`）若错误属于已知可重试类型（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务重试耗尽后按 `review_auto_retry_enabled` 与 `review_auto_retry_max_rounds` 自动重新入队；自动重试成功后轮次清零，手动重审也会清零。
 - `source_strategy`：`auto`（默认）、`releases`、`tags`、`changelog`；`channel`：`stable` 过滤预发布，`any` 全部保留。
 - 手动检查：`POST /api/repos/{id}/check`；回填：`POST /api/repos/{id}/backfill`（elevate）重新拉取正文/补审缺失版本。
@@ -397,7 +399,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ## 11. 复核、报告、搜索与导出
 
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
-- 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、置信度达到门槛且未触发高风险保护，直接转为 `approved` 并写入 `review_note`；保存三项自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
+- 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、置信度达到门槛且未触发高风险保护，直接转为 `approved` 并写入 `review_note`；原文正文为空的版本一律不自动通过；保存三项自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
 - 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。

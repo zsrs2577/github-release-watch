@@ -8,7 +8,7 @@ import random
 from datetime import datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.logging import get_logger
@@ -25,6 +25,141 @@ class FetchError(Exception):
 
 class FetchPermanentError(Exception):
     """抓取判定为不可自动重试的错误（如版本回归）。"""
+
+
+MISSING_BODY_ERROR_PREFIX = "正文为空："
+
+
+def reset_refetch_attempts(db: Session, repo_id: int, *, release_id: int | None = None) -> int:
+    """人工彻底重新获取时重置自动重试计数，返回被重置的版本数。"""
+
+    stmt = select(Release).where(Release.repo_id == repo_id)
+    if release_id is not None:
+        stmt = stmt.where(Release.id == release_id)
+    rows = db.execute(stmt).scalars().all()
+    changed = 0
+    for row in rows:
+        if int(row.refetch_attempts or 0) or row.refetch_attempted_at is not None:
+            row.refetch_attempts = 0
+            row.refetch_attempted_at = None
+            changed += 1
+    if changed:
+        db.flush()
+    return changed
+
+
+def _mark_missing_body_manual(
+    db: Session, runtime: Any, release: Release, *, max_attempts: int
+) -> bool:
+    """自动重新获取耗尽后，将仍无正文的版本转入失败待审队列供人工处理。"""
+
+    if (
+        jobs.get_active_job(db, jobs.JOB_AUDIT, jobs.audit_dedupe_key(release.id))
+        is not None
+    ):
+        return False
+    audit = (
+        db.execute(select(Audit).where(Audit.release_id == release.id)).scalars().first()
+    )
+    if audit is not None and audit.status in ("approved", "rejected"):
+        return False
+    if audit is not None and audit.status == "failed" and (
+        audit.error or ""
+    ).startswith(MISSING_BODY_ERROR_PREFIX):
+        return False
+    if max_attempts > 0:
+        error = f"正文为空：自动重新获取 {max_attempts} 次后仍无正文，请人工处理"
+    else:
+        error = "正文为空：自动重新获取未启用，请人工处理"
+    llm.mark_audit_failed(db, runtime, release.id, error)
+    return True
+
+
+def enqueue_refetch_missing_versions(
+    db: Session, runtime: Any, *, now: datetime | None = None
+) -> int:
+    """扫描正文缺失的版本，按配置次数自动入队回填；耗尽后转人工审核。
+
+    返回本轮新入队的仓库数量。人工“彻底重新获取”会重置计数并立即入队，无需等待本扫描。
+    """
+
+    values = settings_service.get_effective_values(db)
+    max_attempts = int(values.get("version_refetch_max_attempts", 2) or 0)
+    if max_attempts <= 0:
+        return 0
+    current = now or utcnow()
+    empty_rows = (
+        db.execute(
+            select(Release)
+            .join(Repo, Repo.id == Release.repo_id)
+            .where(
+                Repo.enabled.is_(True),
+                or_(
+                    Release.raw_body.is_(None),
+                    func.length(func.trim(Release.raw_body, " \t\r\n")) == 0,
+                ),
+            )
+            .order_by(Release.repo_id.asc(), Release.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    by_repo: dict[int, list[Release]] = {}
+    for release in empty_rows:
+        by_repo.setdefault(release.repo_id, []).append(release)
+    scheduled = 0
+    manual = 0
+    for repo_id, releases in by_repo.items():
+        repo = db.get(Repo, repo_id)
+        if repo is None:
+            continue
+        if (
+            jobs.get_active_job(db, jobs.JOB_FETCH, jobs.fetch_dedupe_key(repo_id))
+            is not None
+        ):
+            continue
+        due: list[Release] = []
+        exhausted: list[Release] = []
+        for release in releases:
+            attempts = int(release.refetch_attempts or 0)
+            if attempts >= max_attempts:
+                exhausted.append(release)
+                continue
+            if attempts == 0 or release.refetch_attempted_at is None:
+                due.append(release)
+                continue
+            delay = min(60 * (2 ** min(attempts - 1, 5)), 1800)
+            if current >= release.refetch_attempted_at + timedelta(seconds=delay):
+                due.append(release)
+        if due:
+            job, created = jobs.enqueue_fetch(
+                db, repo_id, "backfill", backfill=True, priority=5
+            )
+            if created:
+                for release in due:
+                    release.refetch_attempts = int(release.refetch_attempts or 0) + 1
+                    release.refetch_attempted_at = current
+                db.flush()
+                scheduled += 1
+                logger.info(
+                    "仓库 %s/%s 有 %s 个正文缺失版本，自动重新获取入队（任务 #%s，第 %s 轮，上限 %s）",
+                    repo.owner,
+                    repo.repo,
+                    len(due),
+                    job.id,
+                    min(int(r.refetch_attempts or 0) for r in due),
+                    max_attempts,
+                )
+            # 刚入队的回填可能补全正文，本轮不把同仓库的耗尽版本提前标为人工。
+            continue
+        for release in exhausted:
+            if _mark_missing_body_manual(db, runtime, release, max_attempts=max_attempts):
+                manual += 1
+    if manual:
+        logger.info(
+            "正文缺失自动重新获取耗尽，转入人工审核的版本数：%s", manual
+        )
+    return scheduled
 
 
 def effective_interval_minutes(repo: Repo, values: dict[str, Any]) -> int:
@@ -152,6 +287,8 @@ def process_fetch_result(
                     release.raw_body = remote_body
                     release.raw_hash = hash_body(remote_body)
                     release.body_source = remote.body_source
+                    release.refetch_attempts = 0
+                    release.refetch_attempted_at = None
                     changed = True
             if remote.published_at is not None and release.published_at is None:
                 release.published_at = remote.published_at

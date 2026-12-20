@@ -89,3 +89,31 @@ def test_auto_approve_default_keeps_drafts(client, settings) -> None:
     response = client.put("/api/settings", headers=headers, json={"repo_check_interval_minutes": 30})
     assert response.status_code == 200
     assert _audit(client, release_id).status == "draft"
+
+
+def test_auto_approve_never_approves_empty_body(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client,
+        rid,
+        "v3.1.0",
+        raw_body="   ",
+        audit_status="draft",
+        confidence="high",
+        high_risk=False,
+        draft_md="## v3.1.0\n\n- 残留草稿",
+    )
+    response = client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "review_auto_approve_enabled": True,
+            "review_auto_approve_min_confidence": "high",
+            "review_auto_approve_skip_high_risk": False,
+        },
+    )
+    assert response.status_code == 200, response.text
+    # 即使已有高置信度草稿且自动通过规则全部满足，空白正文也不得自动通过。
+    assert _audit(client, release_id).status == "draft"

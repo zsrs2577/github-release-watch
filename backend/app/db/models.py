@@ -72,6 +72,8 @@ class Release(Base):
     raw_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     body_source: Mapped[str] = mapped_column(String(16), nullable=False, default="none")
     is_baseline: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    refetch_attempts: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    refetch_attempted_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     fetched_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now_default)
 
 

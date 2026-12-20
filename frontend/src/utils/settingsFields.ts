@@ -136,6 +136,15 @@ export const settingGroups: SettingGroupDef[] = [
         max: 10,
         description: '失败任务的最大重试次数。',
       },
+      {
+        key: 'version_refetch_max_attempts',
+        label: '正文缺失自动重试次数',
+        control: 'number',
+        min: 0,
+        max: 10,
+        unit: '次',
+        description: '抓取或回填后正文仍为空的版本，自动重新获取的最大轮数；耗尽后转入失败待审队列交由人工处理；设为 0 表示不自动重试。',
+      },
     ],
   },
   {

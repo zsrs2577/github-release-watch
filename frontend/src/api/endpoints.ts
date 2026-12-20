@@ -14,6 +14,7 @@ import type {
   LlmTestResponse,
   Paginated,
   ReauditResponse,
+  RefetchResponse,
   ReleaseDetail,
   RepoCreatePayload,
   RepoDetail,
@@ -129,6 +130,9 @@ export const versionsApi = {
 
   reaudit: (id: number) =>
     apiRequest<ReauditResponse>(`/api/versions/${id}/reaudit`, { method: 'POST' }),
+
+  refetch: (id: number) =>
+    apiRequest<RefetchResponse>(`/api/versions/${id}/refetch`, { method: 'POST' }),
 }
 
 export const reviewsApi = {

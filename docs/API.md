@@ -74,6 +74,7 @@
     "llm_concurrency": 2,
     "job_lease_seconds": 600,
     "job_max_attempts": 3,
+    "version_refetch_max_attempts": 2,
     "github_oauth_client_id": "",
     "github_oauth_scopes": "read:user",
     "github_request_timeout_seconds": 20,
@@ -270,7 +271,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | PATCH `/api/repos/{id}` | 修改名称/渠道/来源策略/间隔/基线/proxy_mode/enabled（URL 不可改） | 会话 + CSRF |
 | DELETE `/api/repos/{id}` | 删除仓库及其 releases/audits/runs/相关 jobs | 会话 + CSRF + elevate |
 | POST `/api/repos/{id}/check` | 立即检查（入队或复用已有 fetch 任务） | 会话 + CSRF |
-| POST `/api/repos/{id}/backfill` | 回填正文/补审 | 会话 + CSRF + elevate |
+| POST `/api/repos/{id}/backfill` | 彻底重新获取：重置正文缺失自动重试计数、重新抓取补全正文并为缺失/失败审核补队 | 会话 + CSRF + elevate |
 | GET `/api/repos/{id}/versions` | 版本分页 | 会话 |
 | GET `/api/repos/{id}/changelog` | 下载该仓库已通过版本的 Markdown changelog | 会话 |
 
@@ -375,6 +376,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | POST `/api/versions/{id}/approve` | 通过，body 可选 `{"final_md"?: string}` | 会话 + CSRF |
 | POST `/api/versions/{id}/reject` | 驳回，body 可选 `{"note"?: string}` | 会话 + CSRF |
 | POST `/api/versions/{id}/reaudit` | 重新审核（入队） | 会话 + CSRF |
+| POST `/api/versions/{id}/refetch` | 重新获取正文：重置该版本自动重试计数并加入仓库回填任务 | 会话 + CSRF + elevate |
 | GET `/api/reviews` | 复核队列 | 会话 |
 | POST `/api/reviews/bulk` | 批量通过/驳回/重审 | 会话 + CSRF + elevate |
 
@@ -384,6 +386,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 - 自动通过的审核将原因写入 `audit.review_note`（以「系统自动通过」开头），状态直接变为 `approved`，不再出现在默认待审队列。
 - 失败审核若属于已知可重试错误（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务级重试耗尽后自动重新入队；审核先转为 `draft`（不再出现在 failed 队列），成功后回到正常流转；自动重试轮次与成功/手动重审后的重置规则见设置 `review_auto_retry_max_rounds`。
 - reaudit 响应 `{"job_id": 21, "enqueued": true}`；无正文 409 `NO_RELEASE_BODY`，LLM 未配置 409 `LLM_NOT_CONFIGURED`，预算耗尽 429 `LLM_BUDGET_EXHAUSTED`，已有进行中的审核任务时 `enqueued:false` 复用 job。
+- refetch 响应 `{"job_id": 21, "enqueued": true, "status": "queued", "repo_id": 1, "release_id": 5}`；已有进行中的仓库抓取任务时 `enqueued:false` 并复用之。
 - 审核完成的 `draft_md`/`final_md` 会同步更新 FTS 索引。
 
 ### 复核队列（`GET /api/reviews`）
