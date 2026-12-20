@@ -417,7 +417,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 所有响应 DTO 白名单，不包含密钥与原始凭据；
 - 不提供通用 URL 抓取/代理、任意文件读取、可执行 shell、配置对象直出。
 
-主要路由：`/api/auth/*`、`/api/settings*`、`/api/github/oauth/*`、`/api/repos*`、`/api/versions*`、`/api/reviews*`、`/api/reports*`、`/api/search`、`/api/runs*`、`/api/status`、`/api/audit-log`、`/healthz`。
+主要路由：`/api/auth/*`、`/api/settings*`、`/api/github/oauth/*`、`/api/repos*`、`/api/versions*`、`/api/reviews*`、`/api/reports*`、`/api/search`、`/api/runs*`、`/api/audit-jobs*`、`/api/status`、`/api/audit-log`、`/healthz`。
 
 ## 13. 前端页面（Naive UI）
 
@@ -429,7 +429,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - `/versions/:id`：原文与中文草稿/定稿对照、Markdown 渲染（DOMPurify、禁止远程图片）、编辑/通过/驳回/重审、置信度/风险/证据展示、GitHub 发布页链接。
 - `/reports`、`/reports/:date`：日报列表/详情/下载。
 - `/search`：全文��索，仓库/日期筛选。
-- `/runs`：运行记录与错误、触发方式、延迟数。
+- `/runs`：抓取运行记录（错误、触发方式、延迟数）与审核任务记录（任务 ID、关联版本、状态、尝试次数、最近错误）。
 - `/settings`：分组设置表单（仓库与调度、GitHub OAuth、LLM、待审与自动通过、认证与会话、其它）；待审与自动通过组包含失败审核自动重试开关与轮次上限；右侧悬浮树形目录支持按分组/字段快速跳转与滚动高亮；密钥只写；LLM 测试；GitHub 连接/断开（弹窗）；管理员密码来源与生成；TOTP 状态；保存后实时生效；敏感字段触发 elevate 弹窗。
 - `/audit-log`：审计日志分页。
 - `/oauth/github`：OAuth 弹窗回跳结果页，`postMessage` 给设置页后关闭。

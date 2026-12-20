@@ -1,4 +1,5 @@
 import type {
+  AuditJobStatus,
   AuditLogResult,
   AuditStatus,
   Confidence,
@@ -66,6 +67,27 @@ export const triggerLabels: Record<RunTrigger, string> = {
   schedule: '定时',
   manual: '手动',
   backfill: '回填',
+}
+
+export const auditJobStatusLabels: Record<AuditJobStatus, string> = {
+  queued: '排队中',
+  running: '运行中',
+  done: '已完成',
+  failed: '失败',
+}
+
+export const auditJobStatusTagTypes: Record<AuditJobStatus, TagType> = {
+  queued: 'default',
+  running: 'info',
+  done: 'success',
+  failed: 'error',
+}
+
+export const auditTriggerLabels: Record<string, string> = {
+  auto: '自动审核',
+  backfill: '回填补审',
+  reaudit: '手动重审',
+  auto_retry: '失败自动重试',
 }
 
 export const channelOptions: { label: string; value: RepoChannel }[] = [

@@ -508,6 +508,36 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 `status` ∈ `success|partial|error|unchanged`；`trigger` ∈ `schedule|manual|backfill`。
 
+### 审核任务记录（`GET /api/audit-jobs`）
+
+抓取运行记录（`runs`）不包含审核任务；审核任务（kind=`audit_release` 的 job）通过本接口查询：
+
+| 方法 路径 | 说明 |
+|---|---|
+| GET `/api/audit-jobs?release_id=&repo_id=&status=&page=&page_size=` | 分页审核任务，按 `updated_at` 降序（最新更新在前） |
+
+`status` ∈ `queued|running|done|failed`。条目示例：
+
+```json
+{
+  "id": 229,
+  "release_id": 24,
+  "version": "v0.12.0",
+  "repo_id": 3,
+  "repo_name": "Arke",
+  "trigger": "auto_retry",
+  "status": "running",
+  "attempts": 3,
+  "last_error": "LLM 输出校验失败：模型输出 JSON 解析失败：Invalid \\escape: ...",
+  "available_at": null,
+  "leased_until": "2026-12-20T15:33:20Z",
+  "created_at": "2026-12-20T15:17:50Z",
+  "updated_at": "2026-12-20T15:23:20Z"
+}
+```
+
+版本详情页和 `/runs` 页面均展示审核任务记录；版本详情页会对进行中（`queued`/`running`）的任务给出提示。
+
 ## 10. 全局状态
 
 `GET /api/status`

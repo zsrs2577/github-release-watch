@@ -1,6 +1,8 @@
 import { apiRequest, downloadFile, fetchHealthz } from './client'
 import type {
   ApprovePayload,
+  AuditJob,
+  AuditJobListQuery,
   AuditLogItem,
   AuditLogQuery,
   BulkRequest,
@@ -162,6 +164,11 @@ export const runsApi = {
     apiRequest<Paginated<Run>>('/api/runs', { query: { ...query } }),
 
   get: (id: number) => apiRequest<Run>(`/api/runs/${id}`),
+}
+
+export const auditJobsApi = {
+  list: (query: AuditJobListQuery) =>
+    apiRequest<Paginated<AuditJob>>('/api/audit-jobs', { query: { ...query } }),
 }
 
 export const statusApi = {

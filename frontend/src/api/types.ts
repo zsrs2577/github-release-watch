@@ -7,6 +7,24 @@ export type VersionFilterStatus = 'all' | 'no_audit' | 'draft' | 'approved' | 'r
 export type ReviewFilterStatus = 'pending' | 'draft' | 'failed' | 'approved' | 'rejected' | 'all'
 export type RunStatus = 'success' | 'partial' | 'error' | 'unchanged'
 export type RunTrigger = 'schedule' | 'manual' | 'backfill'
+
+export type AuditJobStatus = 'queued' | 'running' | 'done' | 'failed'
+
+export interface AuditJob {
+  id: number
+  release_id: number | null
+  version: string | null
+  repo_id: number | null
+  repo_name: string | null
+  trigger: string | null
+  status: AuditJobStatus
+  attempts: number
+  last_error: string | null
+  available_at: string | null
+  leased_until: string | null
+  created_at: string
+  updated_at: string
+}
 export type RepoChannel = 'stable' | 'any'
 export type SourceStrategy = 'auto' | 'releases' | 'tags' | 'changelog'
 export type ProxyMode = 'inherit' | 'proxy' | 'direct'
@@ -490,6 +508,12 @@ export type RunListQuery = PageQuery & {
   repo_id?: number
   status?: RunStatus
   trigger?: RunTrigger
+}
+
+export type AuditJobListQuery = PageQuery & {
+  release_id?: number
+  repo_id?: number
+  status?: AuditJobStatus
 }
 
 // ---------------------------------------------------------------------------

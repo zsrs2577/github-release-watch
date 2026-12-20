@@ -4,7 +4,20 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import audit, auth, github, reports, repos, reviews, runs, search, settings, status, versions
+from . import (
+    audit,
+    audit_jobs,
+    auth,
+    github,
+    reports,
+    repos,
+    reviews,
+    runs,
+    search,
+    settings,
+    status,
+    versions,
+)
 
 
 def build_api_router() -> APIRouter:
@@ -20,6 +33,7 @@ def build_api_router() -> APIRouter:
     router.include_router(reports.router)
     router.include_router(search.router)
     router.include_router(runs.router)
+    router.include_router(audit_jobs.router)
     router.include_router(status.router)
     router.include_router(audit.router)
     return router
