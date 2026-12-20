@@ -171,10 +171,10 @@ async function handleCheck(): Promise<void> {
 async function handleBackfill(): Promise<void> {
   if (backfilling.value || !repo.value) return
   const confirmed = await confirmAction({
-    title: '回填版本正文与补审',
+    title: '彻底重新获取版本正文与补审',
     content:
-      '回填将重新抓取并补全该仓库已存在版本的正文/时间/URL，并为可审核版本补队审核。该操作需要 TOTP 二次验证。',
-    positiveText: '开始回填',
+      '将重新抓取并补全该仓库已存在版本的正文/时间/URL，重置缺失正文版本的自动重试计数，并为可审核版本补队审核。该操作需要 TOTP 二次验证。',
+    positiveText: '开始重新获取',
     negativeText: '取消',
     type: 'warning',
   })
@@ -183,9 +183,9 @@ async function handleBackfill(): Promise<void> {
   try {
     const result = await reposApi.backfill(repo.value.id)
     if (result.enqueued) {
-      notifySuccess(`回填任务已入队（任务 #${result.job_id}）`)
+      notifySuccess(`重新获取任务已入队（任务 #${result.job_id}）`)
     } else {
-      notifyInfo(`已有进行中的回填任务（#${result.job_id}${result.status ? `，状态 ${result.status}` : ''}）`)
+      notifyInfo(`已有进行中的抓取任务（#${result.job_id}${result.status ? `，状态 ${result.status}` : ''}）`)
     }
     await loadDetail(true)
   } catch (caught) {
@@ -247,7 +247,7 @@ onMounted(() => {
     >
       <template v-if="repo" #actions>
         <n-button :loading="checking" @click="handleCheck">立即检查</n-button>
-        <n-button :loading="backfilling" @click="handleBackfill">回填（需二次验证）</n-button>
+        <n-button :loading="backfilling" @click="handleBackfill">彻底重新获取（需二次验证）</n-button>
         <n-button :loading="downloading" @click="handleDownloadChangelog">下载 Changelog</n-button>
         <n-button :loading="refreshing" @click="refreshAll">刷新</n-button>
       </template>
@@ -379,7 +379,10 @@ onMounted(() => {
           <span class="muted small">（共 {{ formatNumber(total) }} 个）</span>
         </template>
         <template #header-extra>
-          <span class="muted small">按发布时间倒序</span>
+          <div style="display: flex; gap: 8px; align-items: center">
+            <n-button size="small" :loading="backfilling" @click="handleBackfill">彻底重新获取</n-button>
+            <span class="muted small">按发布时间倒序</span>
+          </div>
         </template>
 
         <div class="filter-bar">
@@ -432,6 +435,7 @@ onMounted(() => {
                   <audit-status-tag :status="item.audit?.status ?? null" />
                   <n-tag v-if="item.is_prerelease" type="warning" size="small" :bordered="false">预发布</n-tag>
                   <n-tag v-if="item.is_baseline" type="default" size="small" :bordered="false">基线</n-tag>
+                  <n-tag v-if="!item.has_body" type="warning" size="small" :bordered="false">无正文</n-tag>
                   <confidence-tag v-if="item.audit?.confidence" :confidence="item.audit.confidence" />
                   <risk-tags
                     v-if="item.audit"

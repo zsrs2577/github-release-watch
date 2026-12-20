@@ -133,6 +133,17 @@ class Scheduler:
                         else:
                             if retried:
                                 logger.info("自动重新入队 %s 条失败审核", retried)
+                        try:
+                            refetching = fetcher.enqueue_refetch_missing_versions(
+                                db, self.runtime, now=now
+                            )
+                        except Exception:  # noqa: BLE001 - 自动补全失败不得阻塞调度
+                            logger.exception("正文缺失自动重新获取异常")
+                        else:
+                            if refetching:
+                                logger.info(
+                                    "自动重新获取 %s 个仓库的缺失正文", refetching
+                                )
                     claimed = self._claim_jobs(db, values, now)
                 self.last_tick_at = utcnow()
                 self.last_error = None

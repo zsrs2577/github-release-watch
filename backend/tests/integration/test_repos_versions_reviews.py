@@ -297,6 +297,38 @@ def test_check_and_backfill_enqueue(client, settings) -> None:
     assert client.post("/api/repos/9999/backfill", headers=headers).status_code == 404
 
 
+def test_version_refetch_requires_elevate_and_resets_attempts(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(client, rid, "v1.0.0", raw_body="", body_source="tags")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        release.refetch_attempts = 2
+        release.refetch_attempted_at = utcnow()
+        db.flush()
+    expire_elevation(client)
+    denied = client.post(f"/api/versions/{release_id}/refetch", headers=headers)
+    assert denied.status_code == 403
+    _elevate(client, settings, headers)
+    response = client.post(f"/api/versions/{release_id}/refetch", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["enqueued"] is True
+    assert body["repo_id"] == rid
+    with runtime.session() as db:
+        job = db.get(Job, body["job_id"])
+        payload = json.loads(job.payload_json)
+        assert payload["trigger"] == "backfill"
+        assert payload["backfill"] is True
+        release = db.get(Release, release_id)
+        assert release.refetch_attempts == 0
+        assert release.refetch_attempted_at is None
+    logs = client.get("/api/audit-log", params={"action": "version.refetch"}).json()
+    assert logs["total"] >= 1
+
+
 # ---------------------------------------------------------------------------
 # 版本列表 / 详情 / 编辑
 # ---------------------------------------------------------------------------

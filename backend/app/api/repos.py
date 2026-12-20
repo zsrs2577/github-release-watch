@@ -23,7 +23,7 @@ from ..schemas.serializers import (
     version_list_item,
 )
 from ..services import audit as audit_service
-from ..services import jobs, reports, search, settings as settings_service
+from ..services import fetcher, jobs, reports, search, settings as settings_service
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -313,13 +313,14 @@ def backfill_repo(
 ) -> dict:
     ip, prefix = audit_context(request)
     repo = _get_repo(db, repo_id)
+    reset_attempts = fetcher.reset_refetch_attempts(db, repo.id)
     job, created = jobs.enqueue_fetch(db, repo.id, "backfill", backfill=True)
     audit_service.audit_event(
         db,
         "repo.backfill",
         result="success",
         target=repo.url,
-        detail={"job_id": job.id, "enqueued": created},
+        detail={"job_id": job.id, "enqueued": created, "reset_attempts": reset_attempts},
         ip=ip,
         session_id=prefix,
     )

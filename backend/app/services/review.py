@@ -91,6 +91,9 @@ def maybe_auto_approve_draft(
 ) -> bool:
     """按当前设置尝试自动通过一条草稿；返回是否执行了自动通过。"""
 
+    if not (release.raw_body or "").strip():
+        # 空白版本没有可核对的原文，禁止自动通过；即使历史上残留了高置信度草稿也一样。
+        return False
     effective = values if values is not None else settings_service.get_effective_values(db)
     if not _auto_approve_eligible(audit, effective):
         return False

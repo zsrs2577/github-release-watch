@@ -53,6 +53,7 @@ const rejectModalVisible = ref(false)
 const rejectNoteInput = ref('')
 
 const reauditing = ref(false)
+const refetching = ref(false)
 
 const audit = computed(() => detail.value?.audit ?? null)
 const draftJson = computed(() => audit.value?.draft_json ?? null)
@@ -268,6 +269,33 @@ async function handleReaudit(): Promise<void> {
   }
 }
 
+async function handleRefetch(): Promise<void> {
+  if (!detail.value || refetching.value) return
+  const confirmed = await confirmAction({
+    title: '重新获取版本正文',
+    content:
+      '将重新抓取该仓库的全部版本信息，重置当前版本的自动重试计数，并补全缺失的正文。该操作需要 TOTP 二次验证。',
+    positiveText: '重新获取',
+    negativeText: '取消',
+    type: 'warning',
+  })
+  if (!confirmed) return
+  refetching.value = true
+  try {
+    const response = await versionsApi.refetch(detail.value.id)
+    if (response.enqueued) {
+      notifySuccess(`重新获取任务已入队（任务 #${response.job_id}），完成后请刷新查看`)
+    } else {
+      notifyInfo(`已有进行中的抓取任务（任务 #${response.job_id}）`)
+    }
+    await loadDetail(true, !hasUnsavedEdits.value)
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    refetching.value = false
+  }
+}
+
 function handleContentTabChange(value: 'draft' | 'final'): void {
   contentTab.value = value
 }
@@ -322,6 +350,7 @@ onMounted(() => {
           GitHub 发布页 ↗
         </n-button>
         <n-button :loading="refreshing" @click="refreshDetail">刷新</n-button>
+        <n-button :loading="refetching" @click="handleRefetch">重新获取正文</n-button>
         <n-button type="primary" :disabled="!audit" @click="openApproveModal">通过</n-button>
         <n-button type="error" secondary :disabled="!audit" @click="openRejectModal">驳回</n-button>
         <n-button type="warning" secondary :loading="reauditing" @click="handleReaudit">
@@ -355,6 +384,12 @@ onMounted(() => {
 
       <n-alert v-if="!audit" type="warning" :bordered="false" title="尚未生成审核草稿" class="mb-12">
         该版本还没有审核记录，无法通过、驳回或编辑草稿。可点击右上角「开始审核」加入 LLM 审核队列（需要已配置 LLM 且该版本有原文正文）。
+      </n-alert>
+
+      <n-alert v-if="!detail.has_body" type="warning" :bordered="false" title="该版本缺少原文正文" class="mb-12">
+        没有原文正文的版本不会被自动审核通过。系统会按设置自动重新获取（当前已自动重试
+        {{ detail.refetch_attempts }} 次），超过次数后转入失败待审队列交由人工处理；也可以点击右上角
+        「重新获取正文」立即重试。
       </n-alert>
 
       <n-card size="small" :bordered="true" class="mb-16">

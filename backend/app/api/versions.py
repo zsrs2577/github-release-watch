@@ -10,13 +10,14 @@ from ..db.models import Audit, Release, Repo, SessionRecord
 from ..schemas.requests import ApproveRequest, RejectRequest, VersionPatchRequest
 from ..schemas.serializers import release_detail
 from ..services import audit as audit_service
-from ..services import review
+from ..services import fetcher, jobs, review
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
     get_db,
     get_runtime,
     require_csrf,
+    require_elevate,
     require_session,
     wake_scheduler,
 )
@@ -161,3 +162,43 @@ def reaudit_version(
     db.commit()
     wake_scheduler(request)
     return {"job_id": job.id, "enqueued": bool(created)}
+
+
+@router.post("/{release_id}/refetch", dependencies=[Depends(require_elevate)])
+def refetch_version(
+    release_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """人工彻底重新获取：重置该版本自动重试计数并入队仓库回填。"""
+
+    ip, prefix = audit_context(request)
+    release = _get_release(db, release_id)
+    repo = db.get(Repo, release.repo_id)
+    if repo is None:
+        raise AppError(404, "NOT_FOUND", "所属仓库不存在")
+    reset_attempts = fetcher.reset_refetch_attempts(db, repo.id, release_id=release.id)
+    job, created = jobs.enqueue_fetch(db, repo.id, "backfill", backfill=True)
+    audit_service.audit_event(
+        db,
+        "version.refetch",
+        result="success",
+        target=release.version,
+        detail={
+            "job_id": job.id,
+            "enqueued": created,
+            "repo_id": repo.id,
+            "reset_attempts": reset_attempts,
+        },
+        ip=ip,
+        session_id=prefix,
+    )
+    db.commit()
+    wake_scheduler(request)
+    return {
+        "job_id": job.id,
+        "enqueued": bool(created),
+        "status": job.status,
+        "repo_id": repo.id,
+        "release_id": release.id,
+    }

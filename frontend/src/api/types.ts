@@ -268,6 +268,8 @@ export interface VersionListItem {
   is_prerelease: boolean
   is_baseline: boolean
   body_source: string
+  has_body: boolean
+  refetch_attempts: number
   source_url: string | null
   fetched_at: string
   audit: AuditSummary | null
@@ -326,6 +328,9 @@ export interface ReleaseDetail {
   source_url: string | null
   raw_body: string | null
   body_source: string
+  has_body: boolean
+  refetch_attempts: number
+  refetch_attempted_at: string | null
   raw_hash: string | null
   fetched_at: string
   audit: AuditDetail | null
@@ -347,6 +352,14 @@ export interface RejectPayload {
 export interface ReauditResponse {
   job_id: number
   enqueued: boolean
+}
+
+export interface RefetchResponse {
+  job_id: number
+  enqueued: boolean
+  status?: string
+  repo_id?: number
+  release_id?: number
 }
 
 export type VersionListQuery = PageQuery & {

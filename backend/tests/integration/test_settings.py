@@ -27,6 +27,7 @@ EXPECTED_VALUE_KEYS = {
     "llm_concurrency",
     "job_lease_seconds",
     "job_max_attempts",
+    "version_refetch_max_attempts",
     "github_oauth_client_id",
     "github_oauth_scopes",
     "github_request_timeout_seconds",
@@ -95,6 +96,7 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["review_auto_approve_skip_high_risk"] is True
     assert body["values"]["review_auto_retry_enabled"] is True
     assert body["values"]["review_auto_retry_max_rounds"] == 0
+    assert body["values"]["version_refetch_max_attempts"] == 2
     assert body["values"]["session_days"] == 30
     assert body["values"]["session_max_days"] == 90
     assert body["values"]["elevate_minutes"] == 5
@@ -168,6 +170,7 @@ def test_update_non_sensitive_and_persist(client, settings) -> None:
         "llm_concurrency": 4,
         "job_lease_seconds": 120,
         "job_max_attempts": 2,
+        "version_refetch_max_attempts": 3,
         "github_oauth_client_id": "cid",
         "github_oauth_scopes": "read:user repo",
         "github_request_timeout_seconds": 30,
@@ -231,6 +234,8 @@ def test_update_partial_keeps_other_values(client, settings) -> None:
         {"llm_temperature": 3},
         {"review_auto_retry_max_rounds": -1},
         {"review_auto_retry_max_rounds": 101},
+        {"version_refetch_max_attempts": -1},
+        {"version_refetch_max_attempts": 11},
         {"timezone": "Mars/Olympus"},
         {"llm_base_url": "ftp://llm"},
         {"llm_base_url": "http://example.com/v1"},

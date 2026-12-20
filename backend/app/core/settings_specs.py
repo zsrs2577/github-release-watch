@@ -58,6 +58,7 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("llm_concurrency", "int", 2, minimum=1, maximum=8),
     _spec("job_lease_seconds", "int", 600, minimum=60, maximum=3600),
     _spec("job_max_attempts", "int", 3, minimum=1, maximum=10),
+    _spec("version_refetch_max_attempts", "int", 2, minimum=0, maximum=10),
     # ---------- GitHub 与网络 ----------
     _spec("github_oauth_client_id", "str", ""),
     _spec("github_oauth_client_secret", "secret", "", sensitive=True, secret=True),
