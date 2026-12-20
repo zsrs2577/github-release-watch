@@ -685,3 +685,45 @@ def test_repo_changelog_download(client, settings) -> None:
     empty = create_repo(client, headers, name="EmptyRepo", url="https://github.com/acme/empty")
     empty_text = client.get(f"/api/repos/{empty['id']}/changelog").text
     assert empty_text.startswith("# EmptyRepo 更新日志")
+
+
+def test_audit_jobs_list_shows_task_status_and_error(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(client, rid, "v1.0.0", audit_status="failed")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        job, created = jobs_service.enqueue_audit(db, release_id, "auto_retry")
+        assert created is True
+        job.status = "running"
+        job.attempts = 2
+        job.last_error = "LLM 输出校验失败：JSON 解析失败"
+        job.leased_until = utcnow() + timedelta(minutes=10)
+        job.updated_at = utcnow()
+        job_id = job.id
+        db.flush()
+    response = client.get("/api/audit-jobs", params={"release_id": release_id}, headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["total"] == 1
+    item = body["items"][0]
+    assert item["id"] == job_id
+    assert item["release_id"] == release_id
+    assert item["version"] == "v1.0.0"
+    assert item["repo_id"] == rid
+    assert item["repo_name"] == repo["name"]
+    assert item["trigger"] == "auto_retry"
+    assert item["status"] == "running"
+    assert item["attempts"] == 2
+    assert item["last_error"] == "LLM 输出校验失败：JSON 解析失败"
+    assert item["updated_at"] is not None
+    # 仓库筛选与状态筛选
+    by_repo = client.get("/api/audit-jobs", params={"repo_id": rid}, headers=headers).json()
+    assert by_repo["total"] == 1 and by_repo["items"][0]["id"] == job_id
+    done = client.get(
+        "/api/audit-jobs", params={"release_id": release_id, "status": "done"}, headers=headers
+    ).json()
+    assert done["total"] == 0
+    invalid = client.get("/api/audit-jobs", params={"status": "bad"}, headers=headers)
+    assert invalid.status_code in (400, 422)

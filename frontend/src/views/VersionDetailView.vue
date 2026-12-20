@@ -16,14 +16,15 @@ import {
 import PageHeader from '../components/PageHeader.vue'
 import MarkdownView from '../components/MarkdownView.vue'
 import AuditStatusTag from '../components/AuditStatusTag.vue'
+import AuditJobTable from '../components/AuditJobTable.vue'
 import ConfidenceTag from '../components/ConfidenceTag.vue'
 import RiskTags from '../components/RiskTags.vue'
 import { isApiError } from '../api/client'
-import { versionsApi } from '../api/endpoints'
-import type { ApprovePayload, ReleaseDetail, RejectPayload } from '../api/types'
+import { auditJobsApi, versionsApi } from '../api/endpoints'
+import type { ApprovePayload, AuditJob, ReleaseDetail, RejectPayload } from '../api/types'
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatCost, formatDateTime, formatNumber } from '../utils/format'
-import { bodySourceLabel } from '../utils/labels'
+import { auditJobStatusLabels, bodySourceLabel } from '../utils/labels'
 
 const route = useRoute()
 const versionId = computed(() => Number(route.params.id))
@@ -54,8 +55,14 @@ const rejectNoteInput = ref('')
 
 const reauditing = ref(false)
 const refetching = ref(false)
+const auditJobs = ref<AuditJob[]>([])
+const auditJobsLoading = ref(false)
+const auditJobsError = ref('')
 
 const audit = computed(() => detail.value?.audit ?? null)
+const activeAuditJob = computed(
+  () => auditJobs.value.find((job) => job.status === 'queued' || job.status === 'running') ?? null,
+)
 const draftJson = computed(() => audit.value?.draft_json ?? null)
 const auditItems = computed(() => draftJson.value?.items ?? [])
 const rawBodyLength = computed(() => (detail.value?.raw_body ?? '').length)
@@ -115,6 +122,24 @@ async function loadDetail(silent = false, resetEditors = true): Promise<void> {
   }
 }
 
+async function loadAuditJobs(silent = false): Promise<void> {
+  const id = versionId.value
+  if (!Number.isFinite(id) || id <= 0) return
+  if (!silent) auditJobsLoading.value = true
+  auditJobsError.value = ''
+  try {
+    const response = await auditJobsApi.list({ release_id: id, page_size: 10 })
+    if (id !== versionId.value) return
+    auditJobs.value = response.items
+  } catch (caught) {
+    if (id !== versionId.value) return
+    auditJobsError.value = errorText(caught)
+    auditJobs.value = []
+  } finally {
+    if (id === versionId.value) auditJobsLoading.value = false
+  }
+}
+
 async function refreshDetail(): Promise<void> {
   if (hasUnsavedEdits.value) {
     const confirmed = await confirmAction({
@@ -127,6 +152,7 @@ async function refreshDetail(): Promise<void> {
     if (!confirmed) return
   }
   await loadDetail(true)
+  await loadAuditJobs(true)
 }
 
 function startDraftEdit(): void {
@@ -259,9 +285,10 @@ async function handleReaudit(): Promise<void> {
     if (response.enqueued) {
       notifySuccess(`已加入审核队列（任务 #${response.job_id}），审核完成后请刷新查看`)
     } else {
-      notifyInfo(`已有进行中的审核任务（任务 #${response.job_id}）`)
+      notifyInfo(`已有进行中的审核任务（任务 #${response.job_id}），状态见下方「审核任务记录」`)
     }
     await loadDetail(true, !hasUnsavedEdits.value)
+    await loadAuditJobs(true)
   } catch (caught) {
     notifyError(caught)
   } finally {
@@ -289,6 +316,7 @@ async function handleRefetch(): Promise<void> {
       notifyInfo(`已有进行中的抓取任务（任务 #${response.job_id}）`)
     }
     await loadDetail(true, !hasUnsavedEdits.value)
+    await loadAuditJobs(true)
   } catch (caught) {
     notifyError(caught)
   } finally {
@@ -319,12 +347,15 @@ watch(
     finalEditing.value = false
     contentTab.value = 'draft'
     detail.value = null
+    auditJobs.value = []
     void loadDetail()
+    void loadAuditJobs()
   },
 )
 
 onMounted(() => {
   void loadDetail()
+  void loadAuditJobs()
 })
 
 </script>
@@ -376,6 +407,12 @@ onMounted(() => {
     <template v-else-if="detail">
       <n-alert v-if="error" type="warning" :bordered="false" class="mb-12">
         刷新版本详情失败：{{ error }}
+      </n-alert>
+
+      <n-alert v-if="activeAuditJob" type="info" :bordered="false" class="mb-12" title="审核任务正在处理">
+        任务 #{{ activeAuditJob.id }} 正在处理该版本（{{ auditJobStatusLabels[activeAuditJob.status] }}），已尝试
+        {{ activeAuditJob.attempts }} 次。
+        <template v-if="activeAuditJob.last_error">最近错误：{{ activeAuditJob.last_error }}</template>
       </n-alert>
 
       <n-alert v-if="audit?.high_risk" type="error" :bordered="false" title="高风险版本" class="mb-12">
@@ -582,6 +619,24 @@ onMounted(() => {
             </div>
           </section>
         </div>
+      </n-card>
+
+      <n-card size="small" :bordered="true" class="mt-16">
+        <template #header>
+          <span>审核任务记录</span>
+          <span class="muted small">（最近 {{ auditJobs.length }} 条）</span>
+        </template>
+        <template #header-extra>
+          <n-button size="small" :loading="auditJobsLoading" @click="loadAuditJobs(true)">刷新任务</n-button>
+        </template>
+        <n-alert v-if="auditJobsError" type="warning" :bordered="false" class="mb-12">
+          加载审核任务失败：{{ auditJobsError }}
+        </n-alert>
+        <div v-if="auditJobsLoading && auditJobs.length === 0" class="center-state center-state--small">
+          <n-spin size="small" />
+          <span class="muted">正在加载审核任务…</span>
+        </div>
+        <AuditJobTable v-else :jobs="auditJobs" :show-repo="false" empty-text="暂无审核任务记录" />
       </n-card>
     </template>
 

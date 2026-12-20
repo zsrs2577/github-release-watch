@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { NAlert, NButton, NSpin, NSelect } from 'naive-ui'
+import { NAlert, NButton, NCard, NSelect, NSpin } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import RunTable from '../components/RunTable.vue'
-import { reposApi, runsApi } from '../api/endpoints'
-import type { RepoSummary, Run, RunStatus, RunTrigger } from '../api/types'
+import AuditJobTable from '../components/AuditJobTable.vue'
+import { auditJobsApi, reposApi, runsApi } from '../api/endpoints'
+import type { AuditJob, RepoSummary, Run, RunStatus, RunTrigger } from '../api/types'
 import { errorText } from '../utils/feedback'
 import { formatNumber } from '../utils/format'
 
@@ -16,6 +17,13 @@ const pageSize = ref(20)
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
+
+const auditJobs = ref<AuditJob[]>([])
+const auditJobsTotal = ref(0)
+const auditJobsPage = ref(1)
+const auditJobsPageSize = 10
+const auditJobsLoading = ref(false)
+const auditJobsError = ref('')
 
 const repoFilter = ref(0)
 const statusFilter = ref<RunStatus | ''>('')
@@ -76,6 +84,40 @@ async function load(silent = false): Promise<void> {
   }
 }
 
+async function loadAuditJobs(silent = false): Promise<void> {
+  if (!silent) auditJobsLoading.value = true
+  auditJobsError.value = ''
+  try {
+    const response = await auditJobsApi.list({
+      page: auditJobsPage.value,
+      page_size: auditJobsPageSize,
+      repo_id: repoFilter.value > 0 ? repoFilter.value : undefined,
+    })
+    auditJobs.value = response.items
+    auditJobsTotal.value = response.total
+    if (response.items.length === 0 && auditJobsPage.value > 1 && response.total > 0) {
+      auditJobsPage.value = Math.max(1, Math.ceil(response.total / auditJobsPageSize))
+      await loadAuditJobs(true)
+    }
+  } catch (caught) {
+    auditJobsError.value = errorText(caught)
+    auditJobs.value = []
+    auditJobsTotal.value = 0
+  } finally {
+    auditJobsLoading.value = false
+  }
+}
+
+function refreshAll(): void {
+  void load(true)
+  void loadAuditJobs(true)
+}
+
+function handleAuditJobsPageChange(nextPage: number): void {
+  auditJobsPage.value = nextPage
+  void loadAuditJobs()
+}
+
 function handlePageChange(nextPage: number): void {
   page.value = nextPage
   void load()
@@ -98,9 +140,15 @@ watch([repoFilter, statusFilter, triggerFilter], () => {
   void load()
 })
 
+watch(repoFilter, () => {
+  auditJobsPage.value = 1
+  void loadAuditJobs()
+})
+
 onMounted(() => {
   void loadRepos()
   void load()
+  void loadAuditJobs()
 })
 </script>
 
@@ -108,10 +156,10 @@ onMounted(() => {
   <div class="page">
     <PageHeader
       title="运行记录"
-      description="每次抓取/回填尝试的运行记录：状态、路由、抓取/新增/延迟数量与错误信息，可展开查看 meta 详情。"
+      description="每次抓取/回填尝试的运行记录，以及审核任务（排队/运行/完成/失败、尝试次数与最近错误）的记录。"
     >
       <template #actions>
-        <n-button :loading="refreshing" @click="load(true)">刷新</n-button>
+        <n-button :loading="refreshing || auditJobsLoading" @click="refreshAll">刷新</n-button>
       </template>
     </PageHeader>
 
@@ -157,5 +205,33 @@ onMounted(() => {
         />
       </div>
     </template>
+
+    <n-card size="small" :bordered="true" class="mt-16">
+      <template #header>
+        <span>审核任务记录</span>
+        <span class="muted small">（共 {{ formatNumber(auditJobsTotal) }} 条，最新更新在前）</span>
+      </template>
+      <template #header-extra>
+        <span class="muted small">仅随仓库筛选变化</span>
+      </template>
+      <n-alert v-if="auditJobsError" type="warning" :bordered="false" class="mb-12">
+        加载审核任务记录失败：{{ auditJobsError }}
+      </n-alert>
+      <div v-if="auditJobsLoading && auditJobs.length === 0" class="center-state center-state--small">
+        <n-spin size="small" />
+        <span class="muted">正在加载审核任务…</span>
+      </div>
+      <div v-else class="table-card">
+        <AuditJobTable :jobs="auditJobs" :show-repo="true" empty-text="暂无审核任务记录" />
+      </div>
+      <div v-if="auditJobsTotal > 0" class="pagination-bar">
+        <n-pagination
+          :page="auditJobsPage"
+          :page-size="auditJobsPageSize"
+          :item-count="auditJobsTotal"
+          @update:page="handleAuditJobsPageChange"
+        />
+      </div>
+    </n-card>
   </div>
 </template>
