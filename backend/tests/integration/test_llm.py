@@ -24,8 +24,10 @@ def _result(
     confidence: str = "high",
     no_changes: bool = False,
     notes: str = "",
+    summary: str = "本版本新增了实用功能。",
 ) -> dict:
     return {
+        "summary": summary,
         "no_user_visible_changes": no_changes,
         "confidence": confidence,
         "risk": risk or {"breaking": False, "security": False, "major": False},
@@ -161,6 +163,7 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
         assert body["max_tokens"] == 2048
         assert body["messages"][0]["role"] == "system"
         assert "不可信" in body["messages"][0]["content"]
+        assert "summary" in body["messages"][0]["content"]
         assert body["messages"][1]["role"] == "user"
         user = body["messages"][1]["content"]
         assert "acme/app" in user
@@ -178,13 +181,14 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
     with client.app.state.runtime.session() as db:
         audit = db.query(Audit).filter(Audit.release_id == vid).first()
         assert audit.status == "draft"
-        assert audit.prompt_version == "audit_v1"
+        assert audit.prompt_version == "audit_v2"
         assert audit.model == "mock-model"
         assert audit.confidence == "high"
         assert audit.high_risk is False
         assert audit.tokens_in == 120 and audit.tokens_out == 30
         assert audit.error is None
         draft_json = json.loads(audit.draft_json)
+        assert draft_json["summary"] == "本版本新增了实用功能。"
         assert draft_json["items"][0]["text_zh"] == "新增组件功能"
         assert audit.draft_md == (
             "## v1.0.0 · 2026-12-15\n\n"
@@ -200,13 +204,14 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
         assert len(calls) == 1
         assert calls[0].purpose == "audit"
         assert calls[0].release_id == vid
-        assert calls[0].prompt_version == "audit_v1"
+        assert calls[0].prompt_version == "audit_v2"
         assert calls[0].status == "success"
         assert calls[0].prompt_tokens == 120
         assert calls[0].completion_tokens == 30
         assert calls[0].cost_usd == 0.0
     detail = client.get(f"/api/versions/{vid}").json()
     assert detail["audit"]["draft_md"].startswith("## v1.0.0 · 2026-12-15")
+    assert detail["audit"]["draft_json"]["summary"] == "本版本新增了实用功能。"
     assert detail["audit"]["draft_json"]["items"][0]["category"] == "功能"
 
 
@@ -248,6 +253,38 @@ def test_audit_high_risk_and_no_visible_changes(app_factory) -> None:
     assert approved.json()["audit"]["status"] == "approved"
 
 
+def test_generate_summary_for_existing_audit_keeps_status(app_factory) -> None:
+    mock = LlmMock(default={"summary": "这个版本主要改进了界面，并修复了登录问题。"})
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings, audit_status="approved")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        release = db.get(Release, vid)
+        payload = json.loads(audit.draft_json)
+        payload.pop("summary", None)
+        audit.draft_json = json.dumps(payload, ensure_ascii=False)
+        audit.prompt_version = "audit_v1"
+        audit.status = "approved"
+        before_draft = audit.draft_md
+        db.flush()
+        summary = llm_service.generate_summary_for_audit(db, runtime, release, audit)
+        assert summary == "这个版本主要改进了界面，并修复了登录问题。"
+        db.flush()
+        updated = json.loads(audit.draft_json)
+        assert updated["summary"] == summary
+        assert updated["items"] == payload["items"]
+        assert audit.status == "approved"
+        assert audit.draft_md == before_draft
+        assert audit.prompt_version == "audit_v1"
+        call = db.query(LlmCall).order_by(LlmCall.id.desc()).first()
+        assert call.purpose == "summary"
+        assert call.prompt_version == "summary_v1"
+    assert len(mock.calls) == 1
+    assert "版本概要" in mock.calls[0]["messages"][0]["content"]
+    assert "结构化审核结果" in mock.calls[0]["messages"][1]["content"]
+
+
 def test_audit_job_auto_approves_eligible_result(app_factory) -> None:
     mock = LlmMock(
         responses=[
@@ -286,7 +323,7 @@ def test_audit_job_auto_approves_eligible_result(app_factory) -> None:
 
 
 def test_audit_validation_retry_then_success(app_factory) -> None:
-    invalid = {"no_user_visible_changes": False, "confidence": "high", "risk": {}, "items": [{"category": "未知分类", "text_zh": "x"}], "notes": ""}
+    invalid = {"summary": "无效输出", "no_user_visible_changes": False, "confidence": "high", "risk": {}, "items": [{"category": "未知分类", "text_zh": "x"}], "notes": ""}
     mock = LlmMock(
         responses=[
             _ok_response(invalid, prompt=100, completion=10),

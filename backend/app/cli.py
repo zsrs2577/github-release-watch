@@ -9,12 +9,15 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from sqlalchemy import select
+
 from .core.config import AppSettings
 from .core.crypto import load_crypto
 from .core.logging import setup_logging
 from .core.passwords import generate_password, hash_password
 from .db.engine import create_engine_for, make_session_factory, session_scope
 from .db.migrations import apply_migrations, current_version, latest_version
+from .db.models import Audit, Release
 from .services import auth, legacy, settings as settings_service
 from .services.runtime import build_runtime
 
@@ -157,6 +160,48 @@ def _cmd_export(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_summarize_audits(args: argparse.Namespace) -> int:
+    """为缺少版本概要的历史审核补生成 summary（不改变审核状态）。"""
+
+    from .services import llm
+
+    runtime = build_runtime(AppSettings.from_env(), initialize=True)
+    with runtime.session() as db:
+        cfg = llm.build_llm_config(db, runtime)
+        if not cfg.configured:
+            print("LLM 未配置完整，无法补生成版本概要", file=sys.stderr)
+            return 1
+        rows = db.execute(
+            select(Audit, Release)
+            .join(Release, Release.id == Audit.release_id)
+            .where(Audit.draft_json.is_not(None))
+            .order_by(Audit.id.asc())
+        ).all()
+        generated = skipped = failed = 0
+        for audit, release in rows:
+            payload: Any = {}
+            try:
+                payload = json.loads(audit.draft_json or "{}")
+            except ValueError:
+                payload = {}
+            has_summary = isinstance(payload, dict) and bool(str(payload.get("summary") or "").strip())
+            if has_summary and not args.force:
+                skipped += 1
+                continue
+            try:
+                summary = llm.generate_summary_for_audit(db, runtime, release, audit)
+            except Exception as exc:  # noqa: BLE001 - 单条失败继续，保留调用记录
+                db.commit()
+                failed += 1
+                print(f"#audit {audit.id} {release.version}: 失败：{exc}")
+                continue
+            db.commit()
+            generated += 1
+            print(f"#audit {audit.id} {release.version}: {summary[:90]}")
+        print(f"汇总：生成 {generated}，已有概要跳过 {skipped}，失败 {failed}")
+        return 0 if failed == 0 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -193,6 +238,10 @@ def build_parser() -> argparse.ArgumentParser:
     p_export = sub.add_parser("export", help="导出 repos/changelogs/reports/raw 快照")
     p_export.add_argument("directory", help="导出目标目录")
     p_export.set_defaults(func=_cmd_export)
+
+    p_summarize = sub.add_parser("summarize-audits", help="为缺少版本概要的历史审核补生成 summary")
+    p_summarize.add_argument("--force", action="store_true", help="已有概要的审核也重新生成")
+    p_summarize.set_defaults(func=_cmd_summarize_audits)
 
     return parser
 

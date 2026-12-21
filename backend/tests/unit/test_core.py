@@ -271,6 +271,7 @@ def test_llm_base_url_validation() -> None:
 
 def test_audit_schema_parse_and_render() -> None:
     good = {
+        "summary": "本版本新增离线缓存并修复登录绕过。",
         "no_user_visible_changes": False,
         "confidence": "medium",
         "risk": {"breaking": False, "security": True, "major": False},
@@ -282,6 +283,7 @@ def test_audit_schema_parse_and_render() -> None:
     }
     result = parse_audit_result(json.dumps(good, ensure_ascii=False))
     assert result.confidence == "medium"
+    assert result.summary == "本版本新增离线缓存并修复登录绕过。"
     assert result.high_risk is True
     assert result.risk_dict() == {"breaking": False, "security": True, "major": False}
     md = render_draft_md(result, version="v1.0.0", date_str="2026-12-01", source_url="https://x/y")
@@ -295,6 +297,7 @@ def test_audit_schema_parse_and_render() -> None:
         json.dumps(
             {
                 "no_user_visible_changes": True,
+                "summary": "本版本没有用户可见变更。",
                 "confidence": "high",
                 "risk": {},
                 "items": [],
@@ -312,6 +315,8 @@ def test_audit_schema_parse_and_render() -> None:
     for bad in (
         "not json",
         json.dumps({**good, "items": [{"category": "其他", "text_zh": ""}]}),
+        json.dumps({k: v for k, v in good.items() if k != "summary"}),
+        json.dumps({**good, "summary": "   "}),
         json.dumps({**good, "items": [{"category": "错误分类", "text_zh": "x"}]}),
         json.dumps({**good, "confidence": "maybe"}),
         json.dumps({**good, "no_user_visible_changes": False, "items": []}),

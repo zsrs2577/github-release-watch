@@ -374,10 +374,12 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
   3. 输出只用中文（专有名词、参数、命令可保留原文）；
   4. 不得编造原文没有的变更；不确定时降低 confidence；
   5. 无用户可见变更时 `no_user_visible_changes: true`。
+  6. 同时用 2～4 句中文生成 `summary` 版本概要，突出最重要的功能、修复、性能或风险，不逐条复述 items；有 breaking/security/major 风险时必须点明。
 - **输出 JSON schema**：
 
 ```json
 {
+  "summary": "这个版本的核心概要（2～4 句中文）",
   "no_user_visible_changes": false,
   "confidence": "high|medium|low",
   "risk": {"breaking": false, "security": false, "major": false},
@@ -390,7 +392,8 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - `high_risk` 为 risk 任一项为 true；批量通过时跳过 high_risk（必须单条人工确认），页面标红。
 - 渲染 Markdown：`## <version> · <date>` + 分类条目 + 发布页链接；无可见变更时标注「无明显用户可见变更」。`draft_md` 即时渲染，`final_md` 可人工编辑。
-- 提示词文件 `backend/app/prompts/audit_v1.py`（或等价版本化文件），`prompt_version="audit_v1"` 写入 audits 与 llm_calls；规则变更递增版本。
+- 提示词文件 `backend/app/prompts/audit_v2.py`（或等价版本化文件），`prompt_version="audit_v2"`、`schema_version="audit_schema_v2"` 写入 audits 与 llm_calls；规则变更递增版本。`draft_json.summary` 为版本概要，版本详情页在「结构化审核结果」上方单独展示。
+- 历史审核补全：`python -m app.cli summarize-audits [--force]` 可为已有 `draft_json` 补生成 `summary`（`summary_v1` 提示词，仅更新 `draft_json.summary`，不改变审核状态、草稿/定稿与审核时间）；审核任务重新执行也会按 audit_v2 自动生成概要。
 - 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；单次任务内校验失败带错误重试一次，仍失败抛 `AuditValidationError` 并按任务级规则自动重试；任务级重试耗尽后标记 `failed`，再由调度器按失败审核自动重试设置重新入队；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
 - 缓存：key=`sha256(prompt_version|model|input_hash|schema_version)`，命中 `llm_cache` 直接复用，不重复计费。
 - 预算：最近 24 小时 `llm_calls` token 总数超过 `llm_daily_token_budget`（>0 时）则停止自动审核/拒绝手动审核入队；记录用量。
