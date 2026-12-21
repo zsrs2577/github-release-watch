@@ -20,6 +20,7 @@ import type {
   ReleaseDetail,
   RepoCreatePayload,
   RepoDetail,
+  RepoGroup,
   RepoSummary,
   RepoUpdatePayload,
   ReportDetail,
@@ -116,6 +117,15 @@ export const reposApi = {
 
   downloadChangelog: (id: number, fallbackFilename: string) =>
     downloadFile(`/api/repos/${id}/changelog`, fallbackFilename),
+}
+
+export const repoGroupsApi = {
+  list: () => apiRequest<{ items: RepoGroup[] }>('/api/repo-groups'),
+
+  create: (payload: { name: string }) =>
+    apiRequest<RepoGroup>('/api/repo-groups', { method: 'POST', body: payload }),
+
+  remove: (id: number) => apiRequest<void>(`/api/repo-groups/${id}`, { method: 'DELETE' }),
 }
 
 export const versionsApi = {

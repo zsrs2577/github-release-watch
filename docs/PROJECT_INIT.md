@@ -297,7 +297,8 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 | 表 | 关键字段 |
 |---|---|
-| `repos` | id, name, url UNIQUE, owner, repo, channel, source_strategy, interval_minutes NULL（空=全局默认）, baseline_entries NULL（空=全局默认）, proxy_mode(inherit/proxy/direct), enabled, last_version, last_checked_at, last_success_at, next_check_at, last_error, created_at, updated_at |
+| `repo_groups` | id, name UNIQUE（≤50 字符）, created_at, updated_at；「未分组」为隐式状态不入表 |
+| `repos` | id, group_id NULL FK(repo_groups, ON DELETE SET NULL), name, url UNIQUE, owner, repo, channel, source_strategy, interval_minutes NULL（空=全局默认）, baseline_entries NULL（空=全局默认）, proxy_mode(inherit/proxy/direct), enabled, icon_mime NULL, icon_data BLOB NULL, last_version, last_checked_at, last_success_at, next_check_at, last_error, created_at, updated_at |
 | `releases` | id, repo_id FK, version, published_at, is_prerelease, source_url, raw_body, raw_hash, body_source(api/atom/changelog/tags/none), is_baseline, fetched_at；`UNIQUE(repo_id, version)`；索引 `(repo_id, published_at DESC)` |
 | `audits` | id, release_id UNIQUE FK, prompt_version, model, draft_json, draft_md, final_md, status(draft/approved/rejected/failed), confidence, high_risk, risk_flags_json, tokens_in, tokens_out, cost_usd, error, review_note, reviewed_at, created_at, updated_at |
 | `runs` | id, repo_id, trigger(schedule/manual/backfill), started_at, finished_at, status(success/partial/error/unchanged), route, fetched_count, new_count, deferred_count, error, meta_json |
@@ -421,13 +422,13 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 所有响应 DTO 白名单，不包含密钥与原始凭据；
 - 不提供通用 URL 抓取/代理、任意文件读取、可执行 shell、配置对象直出。
 
-主要路由：`/api/auth/*`、`/api/settings*`、`/api/github/oauth/*`、`/api/repos*`、`/api/versions*`、`/api/reviews*`、`/api/reports*`、`/api/search`、`/api/runs*`、`/api/audit-jobs*`、`/api/status`、`/api/audit-log`、`/healthz`。
+主要路由：`/api/auth/*`、`/api/settings*`、`/api/github/oauth/*`、`/api/repos*`、`/api/repo-groups*`、`/api/versions*`、`/api/reviews*`、`/api/reports*`、`/api/search`、`/api/runs*`、`/api/audit-jobs*`、`/api/status`、`/api/audit-log`、`/healthz`。
 
 ## 13. 前端页面（Naive UI）
 
 - `/login`：管理员密码 + TOTP 登录；错误/限速提示。
 - `/` 总览：仓库数、待审数、失败数、调度器状态、最近运行、下一检查时间。
-- `/repos`：仓库列表、新增/编辑/停用/删除、手动检查、状态与下次检查。
+- `/repos`：仓库列表按分组展示（分组标题行左侧折叠、右侧删除分组；「未分组」不可删除），新增/编辑/停用/删除、手动检查、状态与下次检查；新增/编辑仓库可设置分组，可手动导入/移除项目图标（PNG/JPEG/WebP/GIF/ICO，≤512 KB），卡片右侧在导入后显示图标；卡片不再展示渠道/来源/间隔/基线/代理配置标签行，这些字段在编辑弹窗查看。
 - `/repos/:id`：仓库信息、配置摘要、回填（elevate）、版本时间线（状态/搜索/分页）、changelog 下载。
 - `/review`：待审队列（draft + failed），多选批量通过/驳回/重审（elevate），高风险标红并禁止批量通过。
 - `/versions/:id`：原文与中文草稿/定稿对照、Markdown 渲染（DOMPurify、禁止远程图片）、编辑/通过/驳回/重审、置信度/风险/证据展示、GitHub 发布页链接。

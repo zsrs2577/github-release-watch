@@ -212,6 +212,7 @@ export interface LatestRelease {
 
 export interface RepoSummary {
   id: number
+  group_id: number | null
   name: string
   url: string
   owner: string
@@ -224,6 +225,7 @@ export interface RepoSummary {
   effective_baseline_entries: number
   proxy_mode: ProxyMode
   enabled: boolean
+  icon_url: string | null
   last_version: string | null
   last_checked_at: string | null
   last_success_at: string | null
@@ -258,9 +260,19 @@ export interface RepoCreatePayload {
   baseline_entries?: number | null
   proxy_mode?: ProxyMode
   enabled?: boolean
+  group_id?: number | null
+  icon_data?: string | null
 }
 
-export type RepoUpdatePayload = Omit<RepoCreatePayload, 'url'>
+export type RepoUpdatePayload = Omit<RepoCreatePayload, 'url'> & { clear_icon?: boolean }
+
+export interface RepoGroup {
+  id: number
+  name: string
+  repo_count: number
+  created_at: string | null
+  updated_at: string | null
+}
 
 export interface EnqueueResponse {
   job_id: number

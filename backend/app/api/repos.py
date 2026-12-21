@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import base64
+import binascii
 import re
 from typing import Any
 from urllib.parse import urlsplit
@@ -15,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..core.errors import AppError, validation_error
 from ..core.timeutil import utcnow
 from ..core.settings_specs import SENSITIVE_KEYS  # noqa: F401  (保留给未来设置联动)
-from ..db.models import Audit, Release, Repo, Run
+from ..db.models import Audit, Release, Repo, RepoGroup, Run
 from ..schemas.requests import RepoCreateRequest, RepoUpdateRequest
 from ..schemas.serializers import (
     repo_detail,
@@ -44,6 +46,55 @@ router = APIRouter(
 _OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 _REPO_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _STATUS_VALUES = {"all", "no_audit", "draft", "approved", "rejected", "failed"}
+_ICON_MAX_BYTES = 512 * 1024
+_ICON_DATA_URL_RE = re.compile(
+    r"^data:(image/(?:png|jpeg|webp|gif|x-icon|vnd\.microsoft\.icon));base64,(.+)$",
+    flags=re.S,
+)
+
+
+def _icon_signature_ok(mime: str, data: bytes) -> bool:
+    if mime == "image/png":
+        return data.startswith(b"\x89PNG\r\n\x1a\n")
+    if mime == "image/jpeg":
+        return data.startswith(b"\xff\xd8\xff")
+    if mime == "image/gif":
+        return data.startswith((b"GIF87a", b"GIF89a"))
+    if mime == "image/webp":
+        return len(data) >= 12 and data[:4] == b"RIFF" and data[8:12] == b"WEBP"
+    if mime in ("image/x-icon", "image/vnd.microsoft.icon"):
+        return data[:4] == b"\x00\x00\x01\x00"
+    return False
+
+
+def _decode_icon(data_url: str | None) -> tuple[str, bytes] | None:
+    if data_url is None:
+        return None
+    text = data_url.strip()
+    match = _ICON_DATA_URL_RE.match(text)
+    if match is None:
+        raise validation_error("项目图标仅支持 PNG/JPEG/WebP/GIF/ICO 的 base64 图片")
+    mime = match.group(1).lower()
+    try:
+        data = base64.b64decode(re.sub(r"\s+", "", match.group(2)), validate=True)
+    except (binascii.Error, ValueError):
+        raise validation_error("项目图标 base64 解码失败") from None
+    if not data:
+        raise validation_error("项目图标为空")
+    if len(data) > _ICON_MAX_BYTES:
+        raise validation_error("项目图标大小不能超过 512 KB")
+    if not _icon_signature_ok(mime, data):
+        raise validation_error("项目图标内容与声明的图片格式不匹配")
+    return mime, data
+
+
+def _resolve_group(db: Session, group_id: int | None) -> RepoGroup | None:
+    if group_id is None:
+        return None
+    group = db.get(RepoGroup, group_id)
+    if group is None:
+        raise validation_error("分组不存在")
+    return group
 
 
 def parse_github_url(url: Any) -> tuple[str, str, str]:
@@ -113,6 +164,8 @@ def create_repo(
     existing = db.execute(select(Repo).where(func.lower(Repo.url) == canonical.lower())).scalars().first()
     if existing is not None:
         raise AppError(409, "REPO_EXISTS", "仓库已存在")
+    group = _resolve_group(db, payload.group_id)
+    icon = _decode_icon(payload.icon_data)
     values = settings_service.get_effective_values(db)
     now = utcnow()
     name = (payload.name or "").strip() or repo_name
@@ -121,12 +174,15 @@ def create_repo(
         url=canonical,
         owner=owner,
         repo=repo_name,
+        group_id=group.id if group is not None else None,
         channel=payload.channel or str(values.get("default_channel", "stable")),
         source_strategy=payload.source_strategy or str(values.get("default_source_strategy", "auto")),
         interval_minutes=payload.interval_minutes,
         baseline_entries=payload.baseline_entries,
         proxy_mode=payload.proxy_mode or "inherit",
         enabled=bool(payload.enabled) if payload.enabled is not None else True,
+        icon_mime=icon[0] if icon is not None else None,
+        icon_data=icon[1] if icon is not None else None,
         last_version=None,
         last_checked_at=None,
         last_success_at=None,
@@ -150,6 +206,7 @@ def create_repo(
             "name": repo.name,
             "channel": repo.channel,
             "source_strategy": repo.source_strategy,
+            "group_id": repo.group_id,
         },
         ip=ip,
         session_id=prefix,
@@ -166,6 +223,21 @@ def get_repo(
 ) -> dict:
     repo = _get_repo(db, repo_id)
     return repo_detail(db, repo)
+
+
+@router.get("/{repo_id}/icon")
+def get_repo_icon(
+    repo_id: int,
+    db: Session = Depends(get_db),
+) -> Response:
+    repo = _get_repo(db, repo_id)
+    if not repo.icon_data or not repo.icon_mime:
+        raise AppError(404, "ICON_NOT_FOUND", "仓库没有项目图标")
+    return Response(
+        content=repo.icon_data,
+        media_type=repo.icon_mime,
+        headers={"Cache-Control": "private, max-age=31536000, immutable"},
+    )
 
 
 @router.patch("/{repo_id}")
@@ -227,6 +299,22 @@ def update_repo(
         if bool(payload.enabled) != bool(repo.enabled):
             repo.enabled = bool(payload.enabled)
             changed.append("enabled")
+    if "group_id" in provided:
+        group = _resolve_group(db, payload.group_id)
+        new_group_id = group.id if group is not None else None
+        if new_group_id != repo.group_id:
+            repo.group_id = new_group_id
+            changed.append("group_id")
+    if "icon_data" in provided and payload.icon_data is not None:
+        icon = _decode_icon(payload.icon_data)
+        if icon is not None and (repo.icon_mime != icon[0] or repo.icon_data != icon[1]):
+            repo.icon_mime = icon[0]
+            repo.icon_data = icon[1]
+            changed.append("icon")
+    elif payload.clear_icon and (repo.icon_mime is not None or repo.icon_data is not None):
+        repo.icon_mime = None
+        repo.icon_data = None
+        changed.append("icon")
     if changed:
         now = utcnow()
         repo.updated_at = now
