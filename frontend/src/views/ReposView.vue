@@ -285,7 +285,15 @@ onMounted(() => {
                 <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
                   {{ repo.name }}
                 </router-link>
-                <div class="repo-slug muted small">{{ repo.owner }}/{{ repo.repo }}</div>
+                <div class="repo-slug small">
+                  <a
+                    class="link repo-slug-link"
+                    :href="repo.url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
+                  >{{ repo.owner }}/{{ repo.repo }}</a>
+                </div>
               </div>
               <div class="tag-group">
                 <n-tag :type="repo.enabled ? 'success' : 'default'" size="small" :bordered="false">

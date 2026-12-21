@@ -888,6 +888,11 @@ button {
   word-break: break-all;
 }
 
+.repo-slug-link {
+  display: inline-block;
+  line-height: 1.5;
+}
+
 .repo-tags {
   gap: 6px;
 }
