@@ -226,6 +226,9 @@ export interface RepoSummary {
   proxy_mode: ProxyMode
   enabled: boolean
   icon_url: string | null
+  icon_source_type: IconSourceType | null
+  icon_source_url: string | null
+  homepage_url: string | null
   last_version: string | null
   last_checked_at: string | null
   last_success_at: string | null
@@ -262,6 +265,9 @@ export interface RepoCreatePayload {
   enabled?: boolean
   group_id?: number | null
   icon_data?: string | null
+  icon_source_type?: IconSourceType | null
+  icon_source_url?: string | null
+  homepage_url?: string | null
 }
 
 export type RepoUpdatePayload = Omit<RepoCreatePayload, 'url'> & { clear_icon?: boolean }
@@ -269,9 +275,35 @@ export type RepoUpdatePayload = Omit<RepoCreatePayload, 'url'> & { clear_icon?: 
 export interface RepoGroup {
   id: number
   name: string
+  sort_order: number
+  is_system: boolean
   repo_count: number
   created_at: string | null
   updated_at: string | null
+}
+
+export type IconSourceType = 'upload' | 'url' | 'website' | 'library'
+
+export interface IconResolvePayload {
+  method: 'url' | 'website' | 'library'
+  url: string
+}
+
+export interface IconResolveResponse {
+  icon_data: string
+  mime: string
+  width: number
+  height: number
+  source_type: IconSourceType
+  source_url: string
+}
+
+export interface IconLibraryItem {
+  id: string
+  prefix: string
+  name: string
+  preview_url: string
+  source_url: string
 }
 
 export interface EnqueueResponse {

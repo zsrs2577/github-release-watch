@@ -12,6 +12,9 @@ import type {
   GitHubOAuthStartResponse,
   GitHubOAuthStatus,
   HealthResponse,
+  IconLibraryItem,
+  IconResolvePayload,
+  IconResolveResponse,
   LlmTestRequest,
   LlmTestResponse,
   Paginated,
@@ -126,6 +129,22 @@ export const repoGroupsApi = {
     apiRequest<RepoGroup>('/api/repo-groups', { method: 'POST', body: payload }),
 
   remove: (id: number) => apiRequest<void>(`/api/repo-groups/${id}`, { method: 'DELETE' }),
+
+  reorder: (groupIds: number[]) =>
+    apiRequest<{ items: RepoGroup[] }>('/api/repo-groups/order', {
+      method: 'PUT',
+      body: { group_ids: groupIds },
+    }),
+}
+
+export const iconsApi = {
+  resolve: (payload: IconResolvePayload) =>
+    apiRequest<IconResolveResponse>('/api/icons/resolve', { method: 'POST', body: payload }),
+
+  search: (query: string, limit = 24) =>
+    apiRequest<{ items: IconLibraryItem[]; total: number }>('/api/icons/search', {
+      query: { q: query, limit },
+    }),
 }
 
 export const versionsApi = {

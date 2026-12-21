@@ -234,6 +234,9 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "proxy_mode": "inherit",
   "enabled": true,
   "icon_url": "/api/repos/1/icon?v=36398beb2e6f",
+  "icon_source_type": "website",
+  "icon_source_url": "https://github.com/",
+  "homepage_url": "https://github.com/",
   "last_version": "v0.3.0-rc.3",
   "last_checked_at": "2026-12-17T01:00:00Z",
   "last_success_at": "2026-12-17T01:00:00Z",
@@ -251,7 +254,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 为 `null` 表示处于不可删除的「未分组」；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址。
+`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 指向所属分组，默认是系统分组「未分组」；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址；`icon_source_type` 为 `upload|url|website|library`（旧数据或未设置图标时为 `null`），`icon_source_url` 为原图片链接/官网地址/图标库图标链接；`homepage_url` 为仓库官网地址。
 
 ### RepoDetail
 
@@ -282,11 +285,24 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 | 方法 路径 | 说明 | 权限 |
 |---|---|---|
-| GET `/api/repo-groups` | `{"items": [{"id","name","repo_count","created_at","updated_at"}]}`，按 id 升序 | 会话 |
+| GET `/api/repo-groups` | `{"items": [{"id","name","sort_order","is_system","repo_count","created_at","updated_at"}]}`，按 `sort_order, id` 升序 | 会话 |
 | POST `/api/repo-groups` | 新增分组，body `{"name": "≤50 字符"}`；重名 409 `GROUP_EXISTS`，保留名「未分组」422 | 会话 + CSRF |
-| DELETE `/api/repo-groups/{id}` | 删除分组，组内仓库 `group_id` 置空并归入「未分组」 | 会话 + CSRF |
+| PUT `/api/repo-groups/order` | 重排分组，body `{"group_ids": [id, ...]}` 必须恰好包含全部分组；返回排序后的分组列表 | 会话 + CSRF |
+| DELETE `/api/repo-groups/{id}` | 删除分组，组内仓库移入系统分组「未分组」；系统分组返回 409 `GROUP_PROTECTED` | 会话 + CSRF |
 
-「未分组」不是数据库记录（`repos.group_id IS NULL`），不可创建同名分组，也不可删除；新增仓库未指定 `group_id` 时默认归入「未分组」。
+分组返回字段另含 `sort_order`（升序）与 `is_system`。系统分组「未分组」是数据库记录（迁移 v6 创建），不可新建同名分组、不可删除，但可通过 `PUT /api/repo-groups/order` 与其他分组合并排序；新增分组默认插入在「未分组」之前。新增仓库未指定 `group_id` 或将其置为 `null` 时归入「未分组」。删除分组后组内仓库自动归入系统分组。
+
+### 项目图标
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| POST `/api/icons/resolve` | 解析图标来源并标准化：body `{"method": "url|website|library", "url": "..."}`；`url` 为图片直链/官网地址/图标库 SVG 地址；返回 `{"icon_data","mime","width","height","source_type","source_url"}` | 会话 + CSRF |
+| GET `/api/icons/search` | 搜索 Iconify 图标库，参数 `q`、`limit`（1–48）；返回 `{"items":[{"id","prefix","name","preview_url","source_url"}],"total"}` | 会话 |
+| GET `/api/icons/library-preview` | 由服务端代理图标库预览图，参数 `prefix`、`name` | 会话 |
+
+- `website`：抓取官网 HTML 中的 `apple-touch-icon`/`icon`/`mask-icon`（按尺寸排序）并回退 `/favicon.ico`；`url`/`library`：下载图片链接。
+- 栅格图（PNG/JPEG/WebP/GIF/ICO）统一缩放居中输出为 128×128 PNG；SVG 会清洗掉脚本、事件、外部引用与非白名单标签后保留矢量。
+- 仅允许抓取公网地址；拒绝本机、内网、保留地址与带账号信息的 URL；重定向逐跳校验；配置了 `github_proxy` 时会先尝试代理、网络失败再回退直连。
 
 创建/修改 body（都可选，除创建时 `url` 必填）：
 
@@ -302,13 +318,16 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "enabled": true,
   "group_id": null,
   "icon_data": null,
+  "icon_source_type": null,
+  "icon_source_url": null,
+  "homepage_url": null,
   "clear_icon": false
 }
 ```
 
 - `url` 仅接受 `https://github.com/<owner>/<repo>`（可带尾部 `/` 或 `.git`），owner/repo 字符按 GitHub 用户名/仓库名规则校验；403/404 等网络错误不阻止创建。
 - `interval_minutes`: `null` 或 5–10080；`baseline_entries`: `null` 或 0–100。
-- `group_id`: 必须为已存在分组或 `null`（未分组）；`icon_data`: `data:image/(png|jpeg|webp|gif|x-icon|vnd.microsoft.icon);base64,...`，原始文件 ≤ 512 KB 并校验文件头；`clear_icon`: 修改时设为 `true` 可移除已有图标；仓库未导入图标时 `icon_url` 为 `null`。
+- `group_id`: 必须为已存在分组或 `null`（归入系统分组「未分组」）；`homepage_url`: 可选官网地址，自动补全 `https://`，仅接受 http/https；`icon_data`: 由 `/api/icons/resolve` 或本地文件得到的 base64 data URL（PNG/JPEG/WebP/GIF/ICO/SVG，≤ 512 KB，保存时标准化）；`icon_source_type`: `upload|url|website|library`；`icon_source_url`: 非 `upload` 来源时必填，保存为图标来源元数据；`clear_icon`: 修改时设为 `true` 可移除已有图标；仓库未导入图标时 `icon_url` 为 `null`。
 - 创建响应 201 `RepoSummary`；修改响应 200 `RepoSummary`。
 - check/backfill 响应：`{"job_id": 12, "enqueued": true, "status": "queued"}`；已有活动任务时 `enqueued: false` 并返回已有 job id/status。
 - `DELETE` 响应 204。

@@ -261,6 +261,12 @@ button {
   font-size: 12px;
 }
 
+.form-hint--block {
+  display: block;
+  margin-top: 2px;
+  word-break: break-all;
+}
+
 .form-grid-2 {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -912,6 +918,23 @@ button {
   line-height: 1.5;
 }
 
+.repo-homepage-link {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: 4px;
+  border-radius: 4px;
+  color: var(--color-accent);
+  vertical-align: -3px;
+}
+
+.repo-homepage-link:hover {
+  background: var(--color-surface-muted);
+  text-decoration: none;
+}
+
 .repo-tags {
   gap: 6px;
 }
@@ -1050,6 +1073,102 @@ button {
 
 .repo-icon-input {
   display: none;
+}
+
+.icon-picker-modal {
+  width: min(680px, 94vw);
+}
+
+.icon-picker-current {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-muted);
+}
+
+.icon-picker-current img {
+  display: block;
+  width: 40px;
+  height: 40px;
+  padding: 3px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: #fff;
+  object-fit: contain;
+  box-sizing: border-box;
+}
+
+.icon-picker-current-title {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.icon-picker-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
+.icon-library-quick {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 10px 0 12px;
+}
+
+.icon-library-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(96px, 1fr));
+  gap: 8px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding-right: 2px;
+}
+
+.icon-library-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 6px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface);
+  color: var(--color-text-muted);
+  font-size: 11px;
+  cursor: pointer;
+}
+
+.icon-library-item:hover {
+  border-color: var(--color-accent);
+  color: var(--color-accent);
+}
+
+.icon-library-item:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}
+
+.icon-library-item img {
+  width: 36px;
+  height: 36px;
+  object-fit: contain;
+}
+
+.icon-library-item span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.icon-library-loading {
+  padding: 18px 0;
+  text-align: center;
 }
 
 .repo-actions {
