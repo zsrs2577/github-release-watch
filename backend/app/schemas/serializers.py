@@ -44,6 +44,17 @@ def _draft_json(audit: Audit | None) -> Any:
         return None
 
 
+def _draft_summary(audit: Audit | None) -> str | None:
+    data = _draft_json(audit)
+    if not isinstance(data, dict):
+        return None
+    summary = data.get("summary")
+    if not isinstance(summary, str):
+        return None
+    text = summary.strip()
+    return text or None
+
+
 def _json_dict(raw: str | None) -> Any:
     if not raw:
         return None
@@ -236,6 +247,7 @@ def version_list_item(release: Release, audit: Audit | None) -> dict[str, Any]:
         "refetch_attempts": int(release.refetch_attempts or 0),
         "source_url": release.source_url,
         "fetched_at": to_iso(release.fetched_at),
+        "summary": _draft_summary(audit),
         "audit": audit_summary(audit),
     }
 

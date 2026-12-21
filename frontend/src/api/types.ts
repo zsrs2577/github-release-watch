@@ -302,6 +302,7 @@ export interface VersionListItem {
   refetch_attempts: number
   source_url: string | null
   fetched_at: string
+  summary: string | null
   audit: AuditSummary | null
 }
 

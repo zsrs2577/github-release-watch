@@ -465,7 +465,9 @@ def test_versions_list_filters_and_pagination(client, settings) -> None:
     assert all_items["page"] == 1 and all_items["page_size"] == 20
     assert [item["id"] for item in all_items["items"]] == [e, d, c, b, a]
     assert all_items["items"][0]["audit"] is None
+    assert all_items["items"][0]["summary"] is None
     assert all_items["items"][1]["audit"]["status"] == "rejected"
+    assert all_items["items"][1]["summary"] == "v1.3.0 的核心版本概要"
     for status, expected_total, expected_statuses in (
         ("no_audit", 1, {None}),
         ("draft", 1, {"draft"}),
