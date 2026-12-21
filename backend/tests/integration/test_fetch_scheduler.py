@@ -167,6 +167,7 @@ class LlmStub:
         self.calls.append(body)
         content = json.dumps(
             {
+                "summary": "本版本是自动审核测试用概要。",
                 "no_user_visible_changes": False,
                 "confidence": "high",
                 "risk": {"breaking": self.high_risk, "security": False, "major": False},

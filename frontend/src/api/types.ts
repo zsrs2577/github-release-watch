@@ -300,6 +300,7 @@ export interface AuditDraftItem {
 }
 
 export interface AuditDraftJson {
+  summary?: string
   no_user_visible_changes?: boolean
   confidence?: Confidence
   risk?: Partial<RiskFlags>

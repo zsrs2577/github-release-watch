@@ -1,4 +1,4 @@
-"""LLM 审核输出 schema（audit_v1）。"""
+"""LLM 审核输出 schema（audit_v2：新增版本概要 summary）。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import json
 import re
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from ..core.logging import REDACTOR
 
@@ -38,11 +38,20 @@ class AuditItem(BaseModel):
 class AuditResult(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
+    summary: str = Field(min_length=1, max_length=1200)
     no_user_visible_changes: bool = False
     confidence: Literal["high", "medium", "low"]
     risk: AuditRisk = Field(default_factory=AuditRisk)
     items: list[AuditItem] = Field(default_factory=list)
     notes: str = ""
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        text = value.strip()
+        if not text:
+            raise ValueError("summary 不能为空")
+        return text
 
     @model_validator(mode="after")
     def _validate_items(self) -> "AuditResult":
@@ -93,6 +102,8 @@ def parse_audit_result(content: str) -> AuditResult:
     data = extract_json_object(content)
     if isinstance(data.get("confidence"), str):
         data["confidence"] = data["confidence"].strip().lower()
+    if isinstance(data.get("summary"), str):
+        data["summary"] = data["summary"].strip()
     if "risk" not in data or data.get("risk") is None:
         data["risk"] = {}
     if isinstance(data.get("items"), list):

@@ -18,14 +18,18 @@ from ..core.logging import REDACTOR, get_logger
 from ..core.settings_specs import SETTING_SPECS
 from ..core.timeutil import local_date_str, to_iso, utcnow
 from ..db.models import Audit, Job, LlmCache, LlmCall, Release, Repo
-from ..prompts.audit_v1 import (
+from ..prompts.audit_v2 import (
     PROMPT_VERSION,
     SCHEMA_VERSION,
+    SUMMARY_PROMPT_VERSION,
+    SUMMARY_SYSTEM_PROMPT,
     SYSTEM_PROMPT,
+    build_summary_user_prompt,
     build_user_prompt,
 )
 from ..schemas.audit import (
     AuditResult,
+    extract_json_object,
     parse_audit_result,
     parse_cached_result,
     render_draft_md,
@@ -485,6 +489,80 @@ def _apply_result(
     if audit.created_at is None:  # pragma: no cover
         audit.created_at = now
     db.flush()
+
+
+def generate_summary_for_audit(
+    db: Session,
+    runtime: Any,
+    release: Release,
+    audit: Audit,
+) -> str:
+    """为已有的结构化审核结果补生成版本概要；只更新 draft_json.summary，不改变审核状态。"""
+
+    if not audit.draft_json:
+        raise LLMError("审核记录没有结构化审核结果，无法生成版本概要")
+    try:
+        draft = json.loads(audit.draft_json)
+    except ValueError as exc:
+        raise LLMError(f"审核结构化结果无法解析：{exc}") from None
+    if not isinstance(draft, dict):
+        raise LLMError("审核结构化结果格式不正确")
+    cfg = build_llm_config(db, runtime)
+    if not cfg.configured:
+        raise LLMNotConfigured("LLM 未配置完整")
+    if budget_exhausted(db):
+        raise LLMBudgetExhausted("最近 24 小时 token 预算已用尽")
+    repo = db.get(Repo, release.repo_id)
+    repo_full_name = f"{repo.owner}/{repo.repo}" if repo is not None else ""
+    messages = [
+        {"role": "system", "content": SUMMARY_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": build_summary_user_prompt(
+                repo_full_name=repo_full_name,
+                version=release.version,
+                published_at=to_iso(release.published_at),
+                draft_json=draft,
+            ),
+        },
+    ]
+    last_error: Exception | None = None
+    summary = ""
+    for _ in range(2):
+        response = chat_completion(
+            db,
+            runtime,
+            cfg,
+            messages,
+            purpose="summary",
+            release_id=release.id,
+            prompt_version=SUMMARY_PROMPT_VERSION,
+            max_tokens=min(int(cfg.max_output_tokens or 800), 800),
+            retries=1,
+        )
+        try:
+            data = extract_json_object(response.content)
+            summary = str(data.get("summary") or "").strip()
+            if not summary:
+                raise ValueError("模型输出缺少 summary")
+            if len(summary) > 1200:
+                summary = summary[:1199] + "…"
+            break
+        except ValueError as exc:
+            last_error = exc
+            messages = messages + [
+                {"role": "assistant", "content": response.content},
+                {
+                    "role": "user",
+                    "content": f"上一次输出不符合要求（{exc}）。请只输出 JSON：{{\"summary\": \"2～4 句中文版本概要\"}}。",
+                },
+            ]
+    else:
+        raise AuditValidationError("版本概要生成失败：" + str(last_error or "模型输出不符合要求"))
+    draft["summary"] = summary
+    audit.draft_json = json.dumps(draft, ensure_ascii=False)
+    db.flush()
+    return summary
 
 
 def audit_release(

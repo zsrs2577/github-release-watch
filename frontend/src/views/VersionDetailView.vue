@@ -64,6 +64,7 @@ const activeAuditJob = computed(
   () => auditJobs.value.find((job) => job.status === 'queued' || job.status === 'running') ?? null,
 )
 const draftJson = computed(() => audit.value?.draft_json ?? null)
+const versionSummary = computed(() => (draftJson.value?.summary ?? '').trim())
 const auditItems = computed(() => draftJson.value?.items ?? [])
 const rawBodyLength = computed(() => (detail.value?.raw_body ?? '').length)
 
@@ -486,6 +487,16 @@ onMounted(() => {
               <confidence-tag v-if="audit.confidence" :confidence="audit.confidence" />
             </span>
           </div>
+        </div>
+      </n-card>
+
+      <n-card v-if="audit" size="small" :bordered="true" class="mb-16" title="版本概要">
+        <template #header-extra>
+          <span class="muted small">{{ versionSummary ? 'AI 总结' : '尚未生成' }}</span>
+        </template>
+        <p v-if="versionSummary" class="version-summary">{{ versionSummary }}</p>
+        <div v-else class="muted small">
+          当前审核记录尚无版本概要；使用新版审核重新生成后会在此自动展示。
         </div>
       </n-card>
 
