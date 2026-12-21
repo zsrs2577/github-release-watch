@@ -31,6 +31,8 @@ class RepoCreateRequest(BaseModel):
     baseline_entries: int | None = Field(default=None, ge=0, le=100)
     proxy_mode: Literal["inherit", "proxy", "direct"] | None = None
     enabled: bool | None = None
+    group_id: int | None = Field(default=None, ge=1)
+    icon_data: str | None = Field(default=None, max_length=1_000_000)
 
 
 class RepoUpdateRequest(BaseModel):
@@ -44,6 +46,15 @@ class RepoUpdateRequest(BaseModel):
     baseline_entries: int | None = Field(default=None, ge=0, le=100)
     proxy_mode: Literal["inherit", "proxy", "direct"] | None = None
     enabled: bool | None = None
+    group_id: int | None = Field(default=None, ge=1)
+    icon_data: str | None = Field(default=None, max_length=1_000_000)
+    clear_icon: bool = False
+
+
+class RepoGroupCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    name: str = Field(min_length=1, max_length=50)
 
 
 class VersionPatchRequest(BaseModel):

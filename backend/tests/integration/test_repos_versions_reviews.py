@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import base64
 import json
 from datetime import timedelta
 
@@ -96,6 +97,122 @@ def test_create_repo_validation_and_defaults(client, settings) -> None:
     assert [item["id"] for item in items] == [created["id"], second["id"]]
     logs = client.get("/api/audit-log", params={"action": "repo.create"}).json()
     assert logs["total"] == 2
+
+
+def test_repo_groups_crud_and_ungrouped_fallback(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, url="https://github.com/acme/app")
+    assert repo["group_id"] is None
+    bad = client.post(
+        "/api/repos",
+        headers=headers,
+        json={"url": "https://github.com/acme/badgroup", "group_id": 9999},
+    )
+    assert bad.status_code == 422
+    assert bad.json()["error"]["code"] == "VALIDATION_ERROR"
+    assert client.get("/api/repo-groups").json()["items"] == []
+
+    created = client.post("/api/repo-groups", headers=headers, json={"name": "核心项目"})
+    assert created.status_code == 201, created.text
+    group = created.json()
+    assert group["name"] == "核心项目"
+    assert group["repo_count"] == 0
+    duplicate = client.post("/api/repo-groups", headers=headers, json={"name": "核心项目"})
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "GROUP_EXISTS"
+    for bad_name in ("未分组", "", "   ", "x" * 51):
+        response = client.post("/api/repo-groups", headers=headers, json={"name": bad_name})
+        assert response.status_code == 422, (bad_name, response.text)
+
+    grouped = create_repo(
+        client,
+        headers,
+        url="https://github.com/acme/grouped",
+        group_id=group["id"],
+    )
+    assert grouped["group_id"] == group["id"]
+    patched = client.patch(
+        f"/api/repos/{repo['id']}", headers=headers, json={"group_id": group["id"]}
+    )
+    assert patched.status_code == 200
+    assert patched.json()["group_id"] == group["id"]
+    items = client.get("/api/repo-groups").json()["items"]
+    assert [(item["name"], item["repo_count"]) for item in items] == [("核心项目", 2)]
+    invalid_patch = client.patch(
+        f"/api/repos/{repo['id']}", headers=headers, json={"group_id": 9999}
+    )
+    assert invalid_patch.status_code == 422
+    ungroup = client.patch(
+        f"/api/repos/{repo['id']}", headers=headers, json={"group_id": None}
+    )
+    assert ungroup.status_code == 200
+    assert ungroup.json()["group_id"] is None
+
+    deleted = client.delete(f"/api/repo-groups/{group['id']}", headers=headers)
+    assert deleted.status_code == 204
+    detail = client.get(f"/api/repos/{grouped['id']}").json()
+    assert detail["group_id"] is None
+    assert client.get("/api/repo-groups").json()["items"] == []
+    assert client.delete("/api/repo-groups/9999", headers=headers).status_code == 404
+    assert client.get("/api/audit-log", params={"action": "repo_group.create"}).json()["total"] == 1
+    assert client.get("/api/audit-log", params={"action": "repo_group.delete"}).json()["total"] == 1
+
+
+def test_repo_icon_import_serve_and_clear(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    png_bytes = b"\x89PNG\r\n\x1a\nfake-icon-bytes"
+    png_data = "data:image/png;base64," + base64.b64encode(png_bytes).decode()
+    created = create_repo(
+        client,
+        headers,
+        url="https://github.com/acme/icon",
+        icon_data=png_data,
+    )
+    assert created["icon_url"]
+    assert created["icon_url"].startswith(f"/api/repos/{created['id']}/icon?v=")
+    icon = client.get(created["icon_url"])
+    assert icon.status_code == 200
+    assert icon.headers["content-type"].startswith("image/png")
+    assert icon.content == png_bytes
+
+    svg = "data:image/svg+xml;base64,PHN2Zy8+"
+    bad_type = client.post(
+        "/api/repos",
+        headers=headers,
+        json={"url": "https://github.com/acme/badicon", "icon_data": svg},
+    )
+    assert bad_type.status_code == 422
+    wrong_sig = "data:image/png;base64," + base64.b64encode(b"\xff\xd8\xffjpeg").decode()
+    bad_sig = client.post(
+        "/api/repos",
+        headers=headers,
+        json={"url": "https://github.com/acme/badsig", "icon_data": wrong_sig},
+    )
+    assert bad_sig.status_code == 422
+    assert client.get("/api/repos").json()["items"][-1]["id"] == created["id"]
+
+    jpeg_bytes = b"\xff\xd8\xffnew-jpeg-icon"
+    jpeg_data = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
+    updated = client.patch(
+        f"/api/repos/{created['id']}",
+        headers=headers,
+        json={"icon_data": jpeg_data},
+    )
+    assert updated.status_code == 200, updated.text
+    new_url = updated.json()["icon_url"]
+    assert new_url and new_url != created["icon_url"]
+    new_icon = client.get(new_url)
+    assert new_icon.status_code == 200
+    assert new_icon.headers["content-type"].startswith("image/jpeg")
+    assert new_icon.content == jpeg_bytes
+
+    cleared = client.patch(
+        f"/api/repos/{created['id']}", headers=headers, json={"clear_icon": True}
+    )
+    assert cleared.status_code == 200
+    assert cleared.json()["icon_url"] is None
+    assert client.get(new_url).status_code == 404
+    assert client.get("/api/repos/9999/icon").status_code == 404
 
 
 def test_repo_detail_and_stats(client, settings) -> None:

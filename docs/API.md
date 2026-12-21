@@ -220,6 +220,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 ```json
 {
   "id": 1,
+  "group_id": 1,
   "name": "DeepSeek Harness",
   "url": "https://github.com/deepseek-ai/deepseek-harness",
   "owner": "deepseek-ai",
@@ -232,6 +233,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "effective_baseline_entries": 10,
   "proxy_mode": "inherit",
   "enabled": true,
+  "icon_url": "/api/repos/1/icon?v=36398beb2e6f",
   "last_version": "v0.3.0-rc.3",
   "last_checked_at": "2026-12-17T01:00:00Z",
   "last_success_at": "2026-12-17T01:00:00Z",
@@ -249,7 +251,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。
+`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 为 `null` 表示处于不可删除的「未分组」；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址。
 
 ### RepoDetail
 
@@ -272,8 +274,19 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | DELETE `/api/repos/{id}` | 删除仓库及其 releases/audits/runs/相关 jobs | 会话 + CSRF + elevate |
 | POST `/api/repos/{id}/check` | 立即检查（入队或复用已有 fetch 任务） | 会话 + CSRF |
 | POST `/api/repos/{id}/backfill` | 彻底重新获取：重置正文缺失自动重试计数、重新抓取补全正文并为缺失/失败审核补队 | 会话 + CSRF + elevate |
+| GET `/api/repos/{id}/icon` | 读取仓库项目图标（BLOB，带 `Cache-Control: private, max-age=31536000, immutable`） | 会话 |
 | GET `/api/repos/{id}/versions` | 版本分页 | 会话 |
 | GET `/api/repos/{id}/changelog` | 下载该仓库已通过版本的 Markdown changelog | 会话 |
+
+### 仓库分组
+
+| 方法 路径 | 说明 | 权限 |
+|---|---|---|
+| GET `/api/repo-groups` | `{"items": [{"id","name","repo_count","created_at","updated_at"}]}`，按 id 升序 | 会话 |
+| POST `/api/repo-groups` | 新增分组，body `{"name": "≤50 字符"}`；重名 409 `GROUP_EXISTS`，保留名「未分组」422 | 会话 + CSRF |
+| DELETE `/api/repo-groups/{id}` | 删除分组，组内仓库 `group_id` 置空并归入「未分组」 | 会话 + CSRF |
+
+「未分组」不是数据库记录（`repos.group_id IS NULL`），不可创建同名分组，也不可删除；新增仓库未指定 `group_id` 时默认归入「未分组」。
 
 创建/修改 body（都可选，除创建时 `url` 必填）：
 
@@ -286,12 +299,16 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "interval_minutes": null,
   "baseline_entries": null,
   "proxy_mode": "inherit|proxy|direct",
-  "enabled": true
+  "enabled": true,
+  "group_id": null,
+  "icon_data": null,
+  "clear_icon": false
 }
 ```
 
 - `url` 仅接受 `https://github.com/<owner>/<repo>`（可带尾部 `/` 或 `.git`），owner/repo 字符按 GitHub 用户名/仓库名规则校验；403/404 等网络错误不阻止创建。
 - `interval_minutes`: `null` 或 5–10080；`baseline_entries`: `null` 或 0–100。
+- `group_id`: 必须为已存在分组或 `null`（未分组）；`icon_data`: `data:image/(png|jpeg|webp|gif|x-icon|vnd.microsoft.icon);base64,...`，原始文件 ≤ 512 KB 并校验文件头；`clear_icon`: 修改时设为 `true` 可移除已有图标；仓库未导入图标时 `icon_url` 为 `null`。
 - 创建响应 201 `RepoSummary`；修改响应 200 `RepoSummary`。
 - check/backfill 响应：`{"job_id": 12, "enqueued": true, "status": "queued"}`；已有活动任务时 `enqueued: false` 并返回已有 job id/status。
 - `DELETE` 响应 204。

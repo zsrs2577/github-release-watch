@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import {
   NAlert,
@@ -16,26 +16,49 @@ import {
   NTag,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
-import { reposApi } from '../api/endpoints'
-import type { RepoChannel, RepoCreatePayload, RepoSummary, RepoUpdatePayload, ProxyMode, SourceStrategy } from '../api/types'
+import { repoGroupsApi, reposApi } from '../api/endpoints'
+import type {
+  ProxyMode,
+  RepoChannel,
+  RepoCreatePayload,
+  RepoGroup,
+  RepoSummary,
+  RepoUpdatePayload,
+  SourceStrategy,
+} from '../api/types'
 import { useNow } from '../composables/useNow'
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess } from '../utils/feedback'
 import { formatDateTime, formatRelative } from '../utils/format'
 import {
-  channelLabels,
   channelOptions,
-  proxyModeLabels,
   proxyModeOptions,
-  sourceStrategyLabels,
   sourceStrategyOptions,
 } from '../utils/labels'
 
 const GITHUB_REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/
+const COLLAPSE_STORAGE_KEY = 'grw:repo-groups-collapsed'
+const ICON_MAX_BYTES = 512 * 1024
+const ICON_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/x-icon',
+  'image/vnd.microsoft.icon',
+])
+
+interface RepoGroupView {
+  key: string
+  id: number | null
+  name: string
+  repos: RepoSummary[]
+}
 
 const router = useRouter()
 const now = useNow(30_000)
 
 const repos = ref<RepoSummary[]>([])
+const groups = ref<RepoGroup[]>([])
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
@@ -49,6 +72,17 @@ const modalMode = ref<'create' | 'edit'>('create')
 const editingId = ref<number | null>(null)
 const saving = ref(false)
 const formError = ref('')
+const iconPreview = ref<string | null>(null)
+const iconData = ref<string | null>(null)
+const iconCleared = ref(false)
+const iconInput = ref<HTMLInputElement | null>(null)
+
+const groupModalVisible = ref(false)
+const groupName = ref('')
+const groupSaving = ref(false)
+const groupError = ref('')
+const deletingGroupId = ref<number | null>(null)
+const collapsedGroups = ref<Record<string, boolean>>(readCollapsedGroups())
 
 const form = reactive({
   url: '',
@@ -61,14 +95,78 @@ const form = reactive({
   baseline_entries: null as number | null,
   proxy_mode: 'inherit' as ProxyMode,
   enabled: true,
+  group_id: 0,
 })
+
+const groupSelectOptions = computed(() => [
+  { label: '未分组', value: 0 },
+  ...groups.value
+    .slice()
+    .sort((a, b) => a.id - b.id)
+    .map((group) => ({ label: group.name, value: group.id })),
+])
+
+const groupedRepos = computed<RepoGroupView[]>(() => {
+  const knownGroupIds = new Set(groups.value.map((group) => group.id))
+  const result: RepoGroupView[] = groups.value
+    .slice()
+    .sort((a, b) => a.id - b.id)
+    .map((group) => ({
+      key: `group:${group.id}`,
+      id: group.id,
+      name: group.name,
+      repos: repos.value.filter((repo) => repo.group_id === group.id),
+    }))
+  result.push({
+    key: 'ungrouped',
+    id: null,
+    name: '未分组',
+    repos: repos.value.filter(
+      (repo) => repo.group_id === null || !knownGroupIds.has(repo.group_id),
+    ),
+  })
+  return result
+})
+
+function readCollapsedGroups(): Record<string, boolean> {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(COLLAPSE_STORAGE_KEY) || '{}')
+    return parsed && typeof parsed === 'object' ? (parsed as Record<string, boolean>) : {}
+  } catch {
+    return {}
+  }
+}
+
+function persistCollapsedGroups(): void {
+  try {
+    localStorage.setItem(COLLAPSE_STORAGE_KEY, JSON.stringify(collapsedGroups.value))
+  } catch {
+    // localStorage 不可用时仅保留本次页面内折叠状态。
+  }
+}
+
+function isGroupCollapsed(key: string): boolean {
+  return Boolean(collapsedGroups.value[key])
+}
+
+function toggleGroup(key: string): void {
+  collapsedGroups.value = {
+    ...collapsedGroups.value,
+    [key]: !collapsedGroups.value[key],
+  }
+  persistCollapsedGroups()
+}
 
 async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   if (silent) refreshing.value = true
   try {
-    const response = await reposApi.list()
-    repos.value = response.items
+    const [repoResponse, groupResponse] = await Promise.all([
+      reposApi.list(),
+      repoGroupsApi.list(),
+    ])
+    repos.value = repoResponse.items
+    groups.value = groupResponse.items
     error.value = ''
   } catch (caught) {
     error.value = errorText(caught)
@@ -91,6 +189,10 @@ function openCreate(): void {
   form.baseline_entries = null
   form.proxy_mode = 'inherit'
   form.enabled = true
+  form.group_id = 0
+  iconPreview.value = null
+  iconData.value = null
+  iconCleared.value = false
   formError.value = ''
   modalVisible.value = true
 }
@@ -108,6 +210,10 @@ function openEdit(repo: RepoSummary): void {
   form.baseline_entries = repo.baseline_entries
   form.proxy_mode = repo.proxy_mode
   form.enabled = repo.enabled
+  form.group_id = repo.group_id ?? 0
+  iconPreview.value = repo.icon_url
+  iconData.value = null
+  iconCleared.value = false
   formError.value = ''
   modalVisible.value = true
 }
@@ -152,8 +258,10 @@ async function handleSave(): Promise<void> {
         baseline_entries: baseline,
         proxy_mode: form.proxy_mode,
         enabled: form.enabled,
+        group_id: form.group_id === 0 ? null : form.group_id,
       }
       if (name) payload.name = name
+      if (iconData.value) payload.icon_data = iconData.value
       const created = await reposApi.create(payload)
       notifySuccess(`已添加仓库「${created.name}」`)
     } else if (editingId.value !== null) {
@@ -164,8 +272,11 @@ async function handleSave(): Promise<void> {
         baseline_entries: baseline,
         proxy_mode: form.proxy_mode,
         enabled: form.enabled,
+        group_id: form.group_id === 0 ? null : form.group_id,
       }
       if (name) payload.name = name
+      if (iconData.value) payload.icon_data = iconData.value
+      else if (iconCleared.value) payload.clear_icon = true
       const updated = await reposApi.update(editingId.value, payload)
       notifySuccess(`已更新仓库「${updated.name}」`)
     }
@@ -175,6 +286,115 @@ async function handleSave(): Promise<void> {
     formError.value = errorText(caught)
   } finally {
     saving.value = false
+  }
+}
+
+function triggerIconPick(): void {
+  iconInput.value?.click()
+}
+
+function clearIcon(): void {
+  iconPreview.value = null
+  iconData.value = null
+  iconCleared.value = true
+}
+
+function onIconPicked(event: Event): void {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  if (!ICON_TYPES.has(file.type)) {
+    formError.value = '项目图标仅支持 PNG / JPEG / WebP / GIF / ICO 图片'
+    return
+  }
+  if (file.size > ICON_MAX_BYTES) {
+    formError.value = '项目图标大小不能超过 512 KB'
+    return
+  }
+  const reader = new FileReader()
+  reader.onload = () => {
+    const result = typeof reader.result === 'string' ? reader.result : ''
+    if (!result.startsWith('data:image/')) {
+      formError.value = '项目图标读取失败，请重新选择图片'
+      return
+    }
+    iconData.value = result
+    iconPreview.value = result
+    iconCleared.value = false
+    formError.value = ''
+  }
+  reader.onerror = () => {
+    formError.value = '项目图标读取失败，请重新选择图片'
+  }
+  reader.readAsDataURL(file)
+}
+
+function openCreateGroup(): void {
+  groupName.value = ''
+  groupError.value = ''
+  groupModalVisible.value = true
+}
+
+async function handleSaveGroup(): Promise<void> {
+  if (groupSaving.value) return
+  groupError.value = ''
+  const name = groupName.value.trim()
+  if (!name) {
+    groupError.value = '请输入分组名称'
+    return
+  }
+  if (name.length > 50) {
+    groupError.value = '分组名称不能超过 50 个字符'
+    return
+  }
+  if (name === '未分组') {
+    groupError.value = '「未分组」为系统保留分组，请使用其它名称'
+    return
+  }
+  if (groups.value.some((group) => group.name.toLowerCase() === name.toLowerCase())) {
+    groupError.value = '分组已存在'
+    return
+  }
+  groupSaving.value = true
+  try {
+    const created = await repoGroupsApi.create({ name })
+    notifySuccess(`已新增分组「${created.name}」`)
+    groupModalVisible.value = false
+    await load(true)
+  } catch (caught) {
+    groupError.value = errorText(caught)
+  } finally {
+    groupSaving.value = false
+  }
+}
+
+async function handleDeleteGroup(group: RepoGroupView): Promise<void> {
+  if (group.id === null || deletingGroupId.value !== null) return
+  const confirmed = await confirmAction({
+    title: `删除分组「${group.name}」`,
+    content:
+      group.repos.length > 0
+        ? `该分组内有 ${group.repos.length} 个仓库；删除分组后，这些仓库会自动移入不可删除的「未分组」，仓库本身不会被删除。`
+        : '删除后该分组将消失；分组内仓库（如有）会归入不可删除的「未分组」。',
+    positiveText: '删除分组',
+    negativeText: '取消',
+    type: 'warning',
+  })
+  if (!confirmed) return
+  deletingGroupId.value = group.id
+  try {
+    await repoGroupsApi.remove(group.id)
+    notifySuccess(
+      group.repos.length > 0
+        ? `已删除分组「${group.name}」，分组内仓库已移入「未分组」`
+        : `已删除分组「${group.name}」`,
+    )
+    await load(true)
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    deletingGroupId.value = null
   }
 }
 
@@ -244,9 +464,10 @@ onMounted(() => {
 
 <template>
   <div class="page">
-    <PageHeader title="仓库" description="管理监控的 GitHub 仓库：新增、编辑、启停、手动检查与删除。">
+    <PageHeader title="仓库" description="管理监控的 GitHub 仓库：分组、新增、编辑、启停、手动检查与删除。">
       <template #actions>
         <n-button :loading="refreshing" @click="load(true)">刷新</n-button>
+        <n-button @click="openCreateGroup">新增分组</n-button>
         <n-button type="primary" @click="openCreate">新增仓库</n-button>
       </template>
     </PageHeader>
@@ -268,7 +489,7 @@ onMounted(() => {
         刷新仓库列表失败：{{ error }}
       </n-alert>
 
-      <div v-if="repos.length === 0" class="empty-card">
+      <div v-if="repos.length === 0 && groups.length === 0" class="empty-card">
         <n-empty description="还没有监控任何仓库">
           <template #extra>
             <n-button type="primary" @click="openCreate">新增第一个仓库</n-button>
@@ -277,9 +498,39 @@ onMounted(() => {
       </div>
 
       <template v-else>
-        <p class="list-summary muted">共 {{ repos.length }} 个仓库，启用 {{ repos.filter((item) => item.enabled).length }} 个</p>
-        <div class="repo-grid">
-          <article v-for="repo in repos" :key="repo.id" class="repo-card">
+        <p class="list-summary muted">
+          共 {{ repos.length }} 个仓库，启用 {{ repos.filter((item) => item.enabled).length }} 个，{{ groups.length }} 个分组
+        </p>
+        <section v-for="group in groupedRepos" :key="group.key" class="repo-group">
+          <div class="repo-group-head">
+            <button
+              type="button"
+              class="repo-group-toggle"
+              :aria-expanded="!isGroupCollapsed(group.key)"
+              @click="toggleGroup(group.key)"
+            >
+              <span class="repo-group-arrow" aria-hidden="true">{{ isGroupCollapsed(group.key) ? '▸' : '▾' }}</span>
+              <span class="repo-group-name">{{ group.name }}</span>
+              <span class="repo-group-count">{{ group.repos.length }}</span>
+            </button>
+            <div class="repo-group-actions">
+              <n-button
+                v-if="group.id !== null"
+                size="tiny"
+                quaternary
+                type="error"
+                :loading="deletingGroupId === group.id"
+                :disabled="deletingGroupId !== null && deletingGroupId !== group.id"
+                @click="handleDeleteGroup(group)"
+              >
+                删除分组
+              </n-button>
+              <span v-else class="muted small">默认分组，不可删除</span>
+            </div>
+          </div>
+          <div v-show="!isGroupCollapsed(group.key)">
+            <div v-if="group.repos.length > 0" class="repo-grid">
+              <article v-for="repo in group.repos" :key="repo.id" class="repo-card">
             <div class="repo-card-head">
               <div class="repo-card-title">
                 <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
@@ -295,30 +546,27 @@ onMounted(() => {
                   >{{ repo.owner }}/{{ repo.repo }}</a>
                 </div>
               </div>
-              <div class="tag-group">
-                <n-tag :type="repo.enabled ? 'success' : 'default'" size="small" :bordered="false">
-                  {{ repo.enabled ? '已启用' : '已停用' }}
-                </n-tag>
-                <router-link
-                  v-if="repo.pending_reviews > 0"
-                  class="link"
-                  :to="{ name: 'review', query: { repo_id: repo.id } }"
-                >
-                  <n-tag type="warning" size="small" :bordered="false">待审 {{ repo.pending_reviews }}</n-tag>
-                </router-link>
+              <div class="repo-card-head-right">
+                <img
+                  v-if="repo.icon_url"
+                  class="repo-icon-card"
+                  :src="repo.icon_url"
+                  :alt="`${repo.name} 图标`"
+                  loading="lazy"
+                />
+                <div class="tag-group">
+                  <n-tag :type="repo.enabled ? 'success' : 'default'" size="small" :bordered="false">
+                    {{ repo.enabled ? '已启用' : '已停用' }}
+                  </n-tag>
+                  <router-link
+                    v-if="repo.pending_reviews > 0"
+                    class="link"
+                    :to="{ name: 'review', query: { repo_id: repo.id } }"
+                  >
+                    <n-tag type="warning" size="small" :bordered="false">待审 {{ repo.pending_reviews }}</n-tag>
+                  </router-link>
+                </div>
               </div>
-            </div>
-
-            <div class="repo-tags tag-group">
-              <n-tag size="small" :bordered="false">{{ channelLabels[repo.channel] }}</n-tag>
-              <n-tag size="small" :bordered="false">来源：{{ sourceStrategyLabels[repo.source_strategy] }}</n-tag>
-              <n-tag size="small" :bordered="false">
-                间隔 {{ repo.effective_interval_minutes }} 分钟{{ repo.interval_minutes === null ? '（跟随全局）' : '' }}
-              </n-tag>
-              <n-tag size="small" :bordered="false">
-                基线 {{ repo.effective_baseline_entries }}{{ repo.baseline_entries === null ? '（跟随全局）' : '' }}
-              </n-tag>
-              <n-tag size="small" :bordered="false">代理：{{ proxyModeLabels[repo.proxy_mode] }}</n-tag>
             </div>
 
             <div class="repo-info">
@@ -363,8 +611,11 @@ onMounted(() => {
                 删除
               </n-button>
             </div>
-          </article>
-        </div>
+              </article>
+            </div>
+            <div v-else class="repo-group-empty muted">该分组暂无仓库</div>
+          </div>
+        </section>
       </template>
     </template>
 
@@ -395,6 +646,48 @@ onMounted(() => {
         <n-form-item label="显示名称">
           <n-input v-model:value="form.name" placeholder="留空默认取仓库名" maxlength="100" />
         </n-form-item>
+
+        <div class="form-grid-2">
+          <n-form-item label="分组">
+            <n-select v-model:value="form.group_id" :options="groupSelectOptions" />
+            <template #feedback>
+              <span class="form-hint">未选择时归入不可删除的「未分组」。</span>
+            </template>
+          </n-form-item>
+          <n-form-item label="项目图标">
+            <div class="repo-icon-editor">
+              <div v-if="iconPreview" class="repo-icon-preview">
+                <img :src="iconPreview" alt="项目图标预览" />
+              </div>
+              <div v-else class="repo-icon-empty muted small">未导入</div>
+              <div class="repo-icon-actions">
+                <n-button size="small" :disabled="saving" @click="triggerIconPick">
+                  {{ iconPreview ? '更换图标' : '导入图标' }}
+                </n-button>
+                <n-button
+                  v-if="iconPreview"
+                  size="small"
+                  quaternary
+                  type="error"
+                  :disabled="saving"
+                  @click="clearIcon"
+                >
+                  移除
+                </n-button>
+              </div>
+              <input
+                ref="iconInput"
+                class="repo-icon-input"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif,image/x-icon,.ico"
+                @change="onIconPicked"
+              />
+            </div>
+            <template #feedback>
+              <span class="form-hint">PNG / JPEG / WebP / GIF / ICO，≤ 512 KB；不导入则卡片不显示图标。</span>
+            </template>
+          </n-form-item>
+        </div>
 
         <div class="form-grid-2">
           <n-form-item label="渠道（channel）">
@@ -462,6 +755,38 @@ onMounted(() => {
           <n-button type="primary" :loading="saving" @click="handleSave">
             {{ modalMode === 'create' ? '创建仓库' : '保存修改' }}
           </n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <n-modal
+      v-model:show="groupModalVisible"
+      preset="card"
+      title="新增分组"
+      class="form-modal"
+      :mask-closable="!groupSaving"
+      :closable="!groupSaving"
+    >
+      <n-alert v-if="groupError" type="error" :bordered="false" class="mb-12">{{ groupError }}</n-alert>
+      <n-form label-placement="top" :disabled="groupSaving">
+        <n-form-item label="分组名称" required>
+          <n-input
+            v-model:value="groupName"
+            maxlength="50"
+            placeholder="例如：核心项目"
+            autocomplete="off"
+            @keyup.enter="handleSaveGroup"
+          />
+          <template #feedback>
+            <span class="form-hint">最多 50 个字符；「未分组」为系统保留分组，不能新建或删除。</span>
+          </template>
+        </n-form-item>
+      </n-form>
+
+      <template #footer>
+        <div class="modal-footer">
+          <n-button :disabled="groupSaving" @click="groupModalVisible = false">取消</n-button>
+          <n-button type="primary" :loading="groupSaving" @click="handleSaveGroup">创建分组</n-button>
         </div>
       </template>
     </n-modal>

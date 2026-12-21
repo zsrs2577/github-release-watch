@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import hashlib
 from typing import Any
 
 from sqlalchemy import func, select
@@ -13,6 +14,13 @@ from ..db.models import Audit, AuditLog, Release, Repo, Run, SessionRecord
 from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
 
 _DEFAULT_RISK = {"breaking": False, "security": False, "major": False}
+
+
+def _repo_icon_url(repo: Repo) -> str | None:
+    if not repo.icon_data or not repo.icon_mime:
+        return None
+    digest = hashlib.sha256(repo.icon_data).hexdigest()[:12]
+    return f"/api/repos/{repo.id}/icon?v={digest}"
 
 
 def _risk_flags(audit: Audit | None) -> dict[str, bool]:
@@ -85,6 +93,7 @@ def repo_summary(db: Session, repo: Repo, values: dict[str, Any] | None = None) 
     latest = latest_release(db, repo.id)
     return {
         "id": repo.id,
+        "group_id": repo.group_id,
         "name": repo.name,
         "url": repo.url,
         "owner": repo.owner,
@@ -97,6 +106,7 @@ def repo_summary(db: Session, repo: Repo, values: dict[str, Any] | None = None) 
         "effective_baseline_entries": effective_baseline(repo, values),
         "proxy_mode": repo.proxy_mode,
         "enabled": bool(repo.enabled),
+        "icon_url": _repo_icon_url(repo),
         "last_version": repo.last_version,
         "last_checked_at": to_iso(repo.last_checked_at),
         "last_success_at": to_iso(repo.last_success_at),

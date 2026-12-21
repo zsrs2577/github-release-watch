@@ -1,4 +1,4 @@
-"""SQLAlchemy 2 模型（13 张表，含 FTS5 虚表映射）。"""
+"""SQLAlchemy 2 模型（14 张表，含 FTS5 虚表映射）。"""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Table,
     Text,
@@ -30,10 +31,22 @@ def _now_default() -> Any:
     return text("CURRENT_TIMESTAMP")
 
 
+class RepoGroup(Base):
+    __tablename__ = "repo_groups"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now_default)
+    updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now_default)
+
+
 class Repo(Base):
     __tablename__ = "repos"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    group_id: Mapped[int | None] = mapped_column(
+        ForeignKey("repo_groups.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     owner: Mapped[str] = mapped_column(String(255), nullable=False)
@@ -44,6 +57,8 @@ class Repo(Base):
     baseline_entries: Mapped[int | None] = mapped_column(Integer, nullable=True)
     proxy_mode: Mapped[str] = mapped_column(String(16), nullable=False, default="inherit")
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    icon_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    icon_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
     last_version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
