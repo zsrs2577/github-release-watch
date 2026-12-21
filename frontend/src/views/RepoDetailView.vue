@@ -444,6 +444,9 @@ onMounted(() => {
                   <span>抓取时间：{{ formatDateTime(item.fetched_at) }}</span>
                   <span>正文来源：{{ bodySourceLabel(item.body_source) }}</span>
                 </div>
+                <p v-if="item.summary" class="version-item-summary">
+                  <span class="version-item-summary-label">版本概要</span>{{ item.summary }}
+                </p>
               </div>
               <div class="version-item-side">
                 <a

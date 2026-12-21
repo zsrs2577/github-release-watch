@@ -329,6 +329,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
       "body_source": "api",
       "source_url": "https://github.com/owner/repo/releases/tag/v1.2.0",
       "fetched_at": "2026-12-17T01:00:00Z",
+      "summary": "这个版本的核心概要……",
       "audit": {
         "id": 3, "status": "draft", "confidence": "high", "high_risk": false,
         "risk_flags": {"breaking": false, "security": false, "major": false},
