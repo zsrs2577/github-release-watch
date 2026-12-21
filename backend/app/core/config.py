@@ -89,9 +89,11 @@ class AppSettings:
     github_web_base: str = "https://github.com"
     github_oauth_base: str = "https://github.com"
     github_raw_base: str = "https://raw.githubusercontent.com"
+    iconify_api_base: str = "https://api.iconify.design"
     # 测试注入点
     github_transport: Any = None
     llm_transport: Any = None
+    icon_transport: Any = None
     git_ls_remote_hook: Any = None
 
     def __post_init__(self) -> None:

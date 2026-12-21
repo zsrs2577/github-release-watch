@@ -36,6 +36,8 @@ class RepoGroup(Base):
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
     name: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    is_system: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now_default)
     updated_at: Mapped[datetime] = mapped_column(DateTime, nullable=False, default=_now_default)
 
@@ -59,6 +61,9 @@ class Repo(Base):
     enabled: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
     icon_mime: Mapped[str | None] = mapped_column(String(64), nullable=True)
     icon_data: Mapped[bytes | None] = mapped_column(LargeBinary, nullable=True)
+    icon_source_type: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    icon_source_url: Mapped[str | None] = mapped_column(String(2048), nullable=True)
+    homepage_url: Mapped[str | None] = mapped_column(String(512), nullable=True)
     last_version: Mapped[str | None] = mapped_column(String(255), nullable=True)
     last_checked_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
     last_success_at: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)

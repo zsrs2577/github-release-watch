@@ -33,6 +33,9 @@ class RepoCreateRequest(BaseModel):
     enabled: bool | None = None
     group_id: int | None = Field(default=None, ge=1)
     icon_data: str | None = Field(default=None, max_length=1_000_000)
+    icon_source_type: Literal["upload", "url", "website", "library"] | None = None
+    icon_source_url: str | None = Field(default=None, max_length=2048)
+    homepage_url: str | None = Field(default=None, max_length=512)
 
 
 class RepoUpdateRequest(BaseModel):
@@ -48,6 +51,9 @@ class RepoUpdateRequest(BaseModel):
     enabled: bool | None = None
     group_id: int | None = Field(default=None, ge=1)
     icon_data: str | None = Field(default=None, max_length=1_000_000)
+    icon_source_type: Literal["upload", "url", "website", "library"] | None = None
+    icon_source_url: str | None = Field(default=None, max_length=2048)
+    homepage_url: str | None = Field(default=None, max_length=512)
     clear_icon: bool = False
 
 
@@ -55,6 +61,19 @@ class RepoGroupCreateRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     name: str = Field(min_length=1, max_length=50)
+
+
+class RepoGroupOrderRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    group_ids: list[int] = Field(min_length=1, max_length=500)
+
+
+class IconResolveRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    method: Literal["url", "website", "library"]
+    url: str = Field(min_length=1, max_length=2048)
 
 
 class VersionPatchRequest(BaseModel):

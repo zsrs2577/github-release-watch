@@ -5,8 +5,11 @@ from __future__ import annotations
 import base64
 import json
 from datetime import timedelta
+from io import BytesIO
 
+import httpx
 import pytest
+from PIL import Image
 
 from app.core.timeutil import utcnow
 from app.db.models import Audit, Job, LlmCall, Release, Repo, Run, SessionRecord
@@ -99,10 +102,25 @@ def test_create_repo_validation_and_defaults(client, settings) -> None:
     assert logs["total"] == 2
 
 
-def test_repo_groups_crud_and_ungrouped_fallback(client, settings) -> None:
+def _png_bytes(size: tuple[int, int] = (64, 64), color: tuple[int, int, int, int] = (220, 40, 40, 255)) -> bytes:
+    buffer = BytesIO()
+    Image.new("RGBA", size, color).save(buffer, format="PNG")
+    return buffer.getvalue()
+
+
+def _data_url(mime: str, data: bytes) -> str:
+    return f"data:{mime};base64,{base64.b64encode(data).decode()}"
+
+
+def test_repo_groups_crud_order_and_ungrouped_fallback(client, settings) -> None:
     headers = auth_headers(login(client, settings))
+    initial = client.get("/api/repo-groups").json()["items"]
+    assert len(initial) == 1
+    default = initial[0]
+    assert default["name"] == "未分组" and default["is_system"] is True
+    assert default["repo_count"] == 0
     repo = create_repo(client, headers, url="https://github.com/acme/app")
-    assert repo["group_id"] is None
+    assert repo["group_id"] == default["id"]
     bad = client.post(
         "/api/repos",
         headers=headers,
@@ -110,13 +128,16 @@ def test_repo_groups_crud_and_ungrouped_fallback(client, settings) -> None:
     )
     assert bad.status_code == 422
     assert bad.json()["error"]["code"] == "VALIDATION_ERROR"
-    assert client.get("/api/repo-groups").json()["items"] == []
 
     created = client.post("/api/repo-groups", headers=headers, json={"name": "核心项目"})
     assert created.status_code == 201, created.text
     group = created.json()
     assert group["name"] == "核心项目"
+    assert group["is_system"] is False
     assert group["repo_count"] == 0
+    second = client.post("/api/repo-groups", headers=headers, json={"name": "其他"}).json()
+    names = [item["name"] for item in client.get("/api/repo-groups").json()["items"]]
+    assert names == ["核心项目", "其他", "未分组"]
     duplicate = client.post("/api/repo-groups", headers=headers, json={"name": "核心项目"})
     assert duplicate.status_code == 409
     assert duplicate.json()["error"]["code"] == "GROUP_EXISTS"
@@ -131,13 +152,24 @@ def test_repo_groups_crud_and_ungrouped_fallback(client, settings) -> None:
         group_id=group["id"],
     )
     assert grouped["group_id"] == group["id"]
+    third = create_repo(
+        client,
+        headers,
+        url="https://github.com/acme/third",
+        group_id=second["id"],
+    )
+    assert third["group_id"] == second["id"]
     patched = client.patch(
         f"/api/repos/{repo['id']}", headers=headers, json={"group_id": group["id"]}
     )
     assert patched.status_code == 200
     assert patched.json()["group_id"] == group["id"]
     items = client.get("/api/repo-groups").json()["items"]
-    assert [(item["name"], item["repo_count"]) for item in items] == [("核心项目", 2)]
+    assert [(item["name"], item["repo_count"]) for item in items] == [
+        ("核心项目", 2),
+        ("其他", 1),
+        ("未分组", 0),
+    ]
     invalid_patch = client.patch(
         f"/api/repos/{repo['id']}", headers=headers, json={"group_id": 9999}
     )
@@ -146,22 +178,48 @@ def test_repo_groups_crud_and_ungrouped_fallback(client, settings) -> None:
         f"/api/repos/{repo['id']}", headers=headers, json={"group_id": None}
     )
     assert ungroup.status_code == 200
-    assert ungroup.json()["group_id"] is None
+    assert ungroup.json()["group_id"] == default["id"]
+
+    # 分组排序：未分组也可移动，且前后端共用同一排序
+    reordered = client.put(
+        "/api/repo-groups/order",
+        headers=headers,
+        json={"group_ids": [default["id"], second["id"], group["id"]]},
+    )
+    assert reordered.status_code == 200, reordered.text
+    ordered_items = reordered.json()["items"]
+    assert [item["name"] for item in ordered_items] == ["未分组", "其他", "核心项目"]
+    assert [item["sort_order"] for item in ordered_items] == [0, 1, 2]
+    for bad_order in (
+        {"group_ids": [default["id"], second["id"]]},
+        {"group_ids": [default["id"], default["id"], second["id"], group["id"]]},
+        {"group_ids": [default["id"], second["id"], group["id"], 9999]},
+        {"group_ids": []},
+    ):
+        response = client.put("/api/repo-groups/order", headers=headers, json=bad_order)
+        assert response.status_code == 422, (bad_order, response.text)
+
+    protected = client.delete(f"/api/repo-groups/{default['id']}", headers=headers)
+    assert protected.status_code == 409
+    assert protected.json()["error"]["code"] == "GROUP_PROTECTED"
 
     deleted = client.delete(f"/api/repo-groups/{group['id']}", headers=headers)
     assert deleted.status_code == 204
     detail = client.get(f"/api/repos/{grouped['id']}").json()
-    assert detail["group_id"] is None
-    assert client.get("/api/repo-groups").json()["items"] == []
+    assert detail["group_id"] == default["id"]
+    remaining = client.get("/api/repo-groups").json()["items"]
+    assert [item["name"] for item in remaining] == ["未分组", "其他"]
+    assert next(item for item in remaining if item["id"] == default["id"])["repo_count"] == 2
     assert client.delete("/api/repo-groups/9999", headers=headers).status_code == 404
-    assert client.get("/api/audit-log", params={"action": "repo_group.create"}).json()["total"] == 1
+    assert client.get("/api/audit-log", params={"action": "repo_group.create"}).json()["total"] == 2
     assert client.get("/api/audit-log", params={"action": "repo_group.delete"}).json()["total"] == 1
+    assert client.get("/api/audit-log", params={"action": "repo_group.reorder"}).json()["total"] == 1
 
 
 def test_repo_icon_import_serve_and_clear(client, settings) -> None:
     headers = auth_headers(login(client, settings))
-    png_bytes = b"\x89PNG\r\n\x1a\nfake-icon-bytes"
-    png_data = "data:image/png;base64," + base64.b64encode(png_bytes).decode()
+    png_bytes = _png_bytes()
+    png_data = _data_url("image/png", png_bytes)
     created = create_repo(
         client,
         headers,
@@ -170,29 +228,56 @@ def test_repo_icon_import_serve_and_clear(client, settings) -> None:
     )
     assert created["icon_url"]
     assert created["icon_url"].startswith(f"/api/repos/{created['id']}/icon?v=")
+    assert created["icon_source_type"] == "upload"
+    assert created["icon_source_url"] is None
     icon = client.get(created["icon_url"])
     assert icon.status_code == 200
     assert icon.headers["content-type"].startswith("image/png")
-    assert icon.content == png_bytes
+    with Image.open(BytesIO(icon.content)) as normalized:
+        assert normalized.size == (128, 128)
+        assert normalized.format == "PNG"
 
-    svg = "data:image/svg+xml;base64,PHN2Zy8+"
+    svg_source = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        b'<script>alert(1)</script><path fill="currentColor" d="M0 0h24v24H0z" onclick="x()"/>'
+        b"</svg>"
+    )
+    svg_data = _data_url("image/svg+xml", svg_source)
+    svg_repo = create_repo(
+        client,
+        headers,
+        url="https://github.com/acme/svgicon",
+        icon_data=svg_data,
+    )
+    svg_icon = client.get(svg_repo["icon_url"])
+    assert svg_icon.status_code == 200
+    assert svg_icon.headers["content-type"].startswith("image/svg+xml")
+    assert b"<script" not in svg_icon.content and b"onclick" not in svg_icon.content
+    assert b"<path" in svg_icon.content
+    assert "default-src 'none'" in svg_icon.headers["content-security-policy"]
+
     bad_type = client.post(
         "/api/repos",
         headers=headers,
-        json={"url": "https://github.com/acme/badicon", "icon_data": svg},
+        json={"url": "https://github.com/acme/badicon", "icon_data": "data:image/gif;base64,bm90IGFuIGltYWdl"},
     )
     assert bad_type.status_code == 422
-    wrong_sig = "data:image/png;base64," + base64.b64encode(b"\xff\xd8\xffjpeg").decode()
-    bad_sig = client.post(
+    bad_source = client.post(
         "/api/repos",
         headers=headers,
-        json={"url": "https://github.com/acme/badsig", "icon_data": wrong_sig},
+        json={
+            "url": "https://github.com/acme/badsource",
+            "icon_data": png_data,
+            "icon_source_type": "url",
+        },
     )
-    assert bad_sig.status_code == 422
-    assert client.get("/api/repos").json()["items"][-1]["id"] == created["id"]
+    assert bad_source.status_code == 422
+    repo_items = client.get("/api/repos").json()["items"]
+    assert [item["id"] for item in repo_items] == [created["id"], svg_repo["id"]]
 
-    jpeg_bytes = b"\xff\xd8\xffnew-jpeg-icon"
-    jpeg_data = "data:image/jpeg;base64," + base64.b64encode(jpeg_bytes).decode()
+    jpeg_buffer = BytesIO()
+    Image.new("RGB", (100, 50), (40, 80, 200)).save(jpeg_buffer, format="JPEG")
+    jpeg_data = _data_url("image/jpeg", jpeg_buffer.getvalue())
     updated = client.patch(
         f"/api/repos/{created['id']}",
         headers=headers,
@@ -203,16 +288,209 @@ def test_repo_icon_import_serve_and_clear(client, settings) -> None:
     assert new_url and new_url != created["icon_url"]
     new_icon = client.get(new_url)
     assert new_icon.status_code == 200
-    assert new_icon.headers["content-type"].startswith("image/jpeg")
-    assert new_icon.content == jpeg_bytes
+    assert new_icon.headers["content-type"].startswith("image/png")
+    with Image.open(BytesIO(new_icon.content)) as normalized:
+        assert normalized.size == (128, 128)
 
     cleared = client.patch(
         f"/api/repos/{created['id']}", headers=headers, json={"clear_icon": True}
     )
     assert cleared.status_code == 200
     assert cleared.json()["icon_url"] is None
+    assert cleared.json()["icon_source_type"] is None
+    assert cleared.json()["icon_source_url"] is None
     assert client.get(new_url).status_code == 404
     assert client.get("/api/repos/9999/icon").status_code == 404
+
+
+def test_icon_resolve_sources_library_and_homepage(app_factory) -> None:
+    png = _png_bytes()
+    png_blue = _png_bytes(color=(30, 80, 220, 255))
+    svg = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        b'<script>alert(1)</script><path fill="currentColor" d="M0 0h24v24H0z"/>'
+        b"</svg>"
+    )
+    html = (
+        b'<html><head><link rel="apple-touch-icon" sizes="180x180" href="/apple.png">'
+        b'<link rel="icon" href="/favicon.ico"></head><body>site</body></html>'
+    )
+    requested: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        host = request.url.host
+        path = request.url.path
+        requested.append(f"{host}{path}")
+        if host == "www.example.com" and path == "/":
+            return httpx.Response(200, headers={"content-type": "text/html; charset=utf-8"}, content=html)
+        if host == "www.example.com" and path == "/apple.png":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=png)
+        if host == "icons.example" and path == "/logo.png":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=png)
+        if host == "icons.example" and path == "/new-logo.png":
+            return httpx.Response(200, headers={"content-type": "image/png"}, content=png_blue)
+        if host == "api.iconify.design" and path == "/search":
+            return httpx.Response(
+                200,
+                headers={"content-type": "application/json"},
+                json={"icons": ["mdi:github", "logos:github-icon"]},
+            )
+        if host == "api.iconify.design" and path == "/mdi/github.svg":
+            return httpx.Response(
+                200,
+                headers={"content-type": "image/svg+xml"},
+                content=svg,
+            )
+        return httpx.Response(404, headers={"content-type": "text/plain"}, content=b"not found")
+
+    client, settings = app_factory(icon_transport=httpx.MockTransport(handler))
+    headers = auth_headers(login(client, settings))
+
+    website_icon = client.post(
+        "/api/icons/resolve",
+        headers=headers,
+        json={"method": "website", "url": "www.example.com"},
+    )
+    assert website_icon.status_code == 200, website_icon.text
+    website_body = website_icon.json()
+    assert website_body["source_type"] == "website"
+    assert website_body["source_url"] == "https://www.example.com/"
+    assert website_body["mime"] == "image/png"
+    assert website_body["icon_data"].startswith("data:image/png;base64,")
+    assert "www.example.com/" in requested and "www.example.com/apple.png" in requested
+
+    url_icon = client.post(
+        "/api/icons/resolve",
+        headers=headers,
+        json={"method": "url", "url": "icons.example/logo.png"},
+    )
+    assert url_icon.status_code == 200, url_icon.text
+    url_body = url_icon.json()
+    assert url_body["source_type"] == "url"
+    assert url_body["source_url"] == "https://icons.example/logo.png"
+
+    search = client.get("/api/icons/search", headers=headers, params={"q": "github", "limit": 5})
+    assert search.status_code == 200, search.text
+    items = search.json()["items"]
+    assert [item["id"] for item in items] == ["mdi:github", "logos:github-icon"]
+    assert items[0]["preview_url"].startswith("/api/icons/library-preview?")
+    assert items[0]["source_url"] == "https://api.iconify.design/mdi/github.svg?height=128"
+    preview = client.get(items[0]["preview_url"])
+    assert preview.status_code == 200
+    assert preview.headers["content-type"].startswith("image/svg+xml")
+    assert b"<script" not in preview.content and b"<path" in preview.content
+    assert "default-src 'none'" in preview.headers["content-security-policy"]
+
+    library_icon = client.post(
+        "/api/icons/resolve",
+        headers=headers,
+        json={"method": "library", "url": items[0]["source_url"]},
+    )
+    assert library_icon.status_code == 200, library_icon.text
+    library_body = library_icon.json()
+    assert library_body["source_type"] == "library"
+    assert library_body["mime"] == "image/svg+xml"
+    assert library_body["icon_data"].startswith("data:image/svg+xml;base64,")
+    invalid_library = client.post(
+        "/api/icons/resolve",
+        headers=headers,
+        json={"method": "library", "url": "https://icons.example/logo.png"},
+    )
+    assert invalid_library.status_code == 422
+
+    created = client.post(
+        "/api/repos",
+        headers=headers,
+        json={
+            "url": "https://github.com/acme/iconurl",
+            "homepage_url": "www.example.com",
+            "icon_data": website_body["icon_data"],
+            "icon_source_type": "website",
+            "icon_source_url": website_body["source_url"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    repo = created.json()
+    repo_id = repo["id"]
+    assert repo["homepage_url"] == "https://www.example.com/"
+    assert repo["icon_source_type"] == "website"
+    assert repo["icon_source_url"] == "https://www.example.com/"
+    assert repo["icon_url"]
+    first_icon_url = repo["icon_url"]
+
+    new_icon = client.post(
+        "/api/icons/resolve",
+        headers=headers,
+        json={"method": "url", "url": "https://icons.example/new-logo.png"},
+    )
+    assert new_icon.status_code == 200, new_icon.text
+    new_body = new_icon.json()
+    patched = client.patch(
+        f"/api/repos/{repo_id}",
+        headers=headers,
+        json={
+            "icon_data": new_body["icon_data"],
+            "icon_source_type": "url",
+            "icon_source_url": new_body["source_url"],
+        },
+    )
+    assert patched.status_code == 200, patched.text
+    patched_body = patched.json()
+    assert patched_body["icon_source_type"] == "url"
+    assert patched_body["icon_source_url"] == "https://icons.example/new-logo.png"
+    assert patched_body["icon_url"] != first_icon_url
+    icon_response = client.get(patched_body["icon_url"])
+    assert icon_response.status_code == 200
+    with Image.open(BytesIO(icon_response.content)) as normalized:
+        assert normalized.size == (128, 128)
+
+    library_patch = client.patch(
+        f"/api/repos/{repo_id}",
+        headers=headers,
+        json={
+            "icon_data": library_body["icon_data"],
+            "icon_source_type": "library",
+            "icon_source_url": library_body["source_url"],
+        },
+    )
+    assert library_patch.status_code == 200, library_patch.text
+    assert library_patch.json()["icon_source_type"] == "library"
+    assert client.get(library_patch.json()["icon_url"]).headers["content-type"].startswith(
+        "image/svg+xml"
+    )
+
+    invalid_home = client.patch(
+        f"/api/repos/{repo_id}", headers=headers, json={"homepage_url": "ftp://example.com"}
+    )
+    assert invalid_home.status_code == 422
+    for bad in ("javascript:alert(1)", "https://user:pass@example.com"):
+        response = client.patch(f"/api/repos/{repo_id}", headers=headers, json={"homepage_url": bad})
+        assert response.status_code == 422, (bad, response.text)
+    cleared_home = client.patch(
+        f"/api/repos/{repo_id}", headers=headers, json={"homepage_url": None}
+    )
+    assert cleared_home.status_code == 200
+    assert cleared_home.json()["homepage_url"] is None
+    cleared_icon = client.patch(
+        f"/api/repos/{repo_id}", headers=headers, json={"clear_icon": True}
+    )
+    assert cleared_icon.status_code == 200
+    assert cleared_icon.json()["icon_url"] is None
+    assert cleared_icon.json()["icon_source_type"] is None
+    assert cleared_icon.json()["icon_source_url"] is None
+
+
+def test_icon_resolve_rejects_private_targets(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    for target in (
+        {"method": "url", "url": "http://127.0.0.1/icon.png"},
+        {"method": "website", "url": "http://localhost/"},
+        {"method": "url", "url": "http://[::1]/icon.png"},
+    ):
+        response = client.post("/api/icons/resolve", headers=headers, json=target)
+        assert response.status_code == 422, (target, response.text)
+    empty_search = client.get("/api/icons/search", headers=headers, params={"q": "   "})
+    assert empty_search.status_code == 422
 
 
 def test_repo_detail_and_stats(client, settings) -> None:

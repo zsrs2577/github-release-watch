@@ -13,11 +13,15 @@ import {
   NModal,
   NSelect,
   NSwitch,
+  NTabPane,
+  NTabs,
   NTag,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
-import { repoGroupsApi, reposApi } from '../api/endpoints'
+import { iconsApi, repoGroupsApi, reposApi } from '../api/endpoints'
 import type {
+  IconLibraryItem,
+  IconSourceType,
   ProxyMode,
   RepoChannel,
   RepoCreatePayload,
@@ -45,12 +49,14 @@ const ICON_TYPES = new Set([
   'image/gif',
   'image/x-icon',
   'image/vnd.microsoft.icon',
+  'image/svg+xml',
 ])
 
 interface RepoGroupView {
   key: string
   id: number | null
   name: string
+  isSystem: boolean
   repos: RepoSummary[]
 }
 
@@ -74,14 +80,29 @@ const saving = ref(false)
 const formError = ref('')
 const iconPreview = ref<string | null>(null)
 const iconData = ref<string | null>(null)
+const iconSourceType = ref<IconSourceType | null>(null)
+const iconSourceUrl = ref<string | null>(null)
 const iconCleared = ref(false)
-const iconInput = ref<HTMLInputElement | null>(null)
+
+const iconPickerVisible = ref(false)
+const iconPickerTab = ref<string>('website')
+const iconResolving = ref(false)
+const iconPickerError = ref('')
+const iconUrlInput = ref('')
+const iconWebsiteInput = ref('')
+const iconFileInput = ref<HTMLInputElement | null>(null)
+const libraryQuery = ref('')
+const libraryLoading = ref(false)
+const libraryItems = ref<IconLibraryItem[]>([])
+const libraryError = ref('')
+const librarySearched = ref(false)
 
 const groupModalVisible = ref(false)
 const groupName = ref('')
 const groupSaving = ref(false)
 const groupError = ref('')
 const deletingGroupId = ref<number | null>(null)
+const reorderLoading = ref(false)
 const collapsedGroups = ref<Record<string, boolean>>(readCollapsedGroups())
 
 const form = reactive({
@@ -96,35 +117,49 @@ const form = reactive({
   proxy_mode: 'inherit' as ProxyMode,
   enabled: true,
   group_id: 0,
+  homepage_url: '',
 })
 
-const groupSelectOptions = computed(() => [
-  { label: '未分组', value: 0 },
-  ...groups.value
-    .slice()
-    .sort((a, b) => a.id - b.id)
-    .map((group) => ({ label: group.name, value: group.id })),
-])
+const defaultGroupId = computed(() => groups.value.find((group) => group.is_system)?.id ?? null)
+const customGroupCount = computed(() => groups.value.filter((group) => !group.is_system).length)
+const groupSelectOptions = computed(() =>
+  groups.value.map((group) => ({ label: group.name, value: group.id })),
+)
+const iconSourceLabel = computed(() => {
+  if (!iconPreview.value) return ''
+  if (iconSourceType.value === 'website') return `官网：${iconSourceUrl.value ?? ''}`
+  if (iconSourceType.value === 'url') return `图片链接：${iconSourceUrl.value ?? ''}`
+  if (iconSourceType.value === 'library') return `图标库：${iconSourceUrl.value ?? ''}`
+  if (iconSourceType.value === 'upload') return '本地上传'
+  return '已有图标'
+})
 
 const groupedRepos = computed<RepoGroupView[]>(() => {
   const knownGroupIds = new Set(groups.value.map((group) => group.id))
-  const result: RepoGroupView[] = groups.value
-    .slice()
-    .sort((a, b) => a.id - b.id)
-    .map((group) => ({
-      key: `group:${group.id}`,
-      id: group.id,
-      name: group.name,
-      repos: repos.value.filter((repo) => repo.group_id === group.id),
-    }))
-  result.push({
-    key: 'ungrouped',
-    id: null,
-    name: '未分组',
-    repos: repos.value.filter(
-      (repo) => repo.group_id === null || !knownGroupIds.has(repo.group_id),
-    ),
-  })
+  const result: RepoGroupView[] = groups.value.map((group) => ({
+    key: `group:${group.id}`,
+    id: group.id,
+    name: group.name,
+    isSystem: group.is_system,
+    repos: repos.value.filter((repo) => repo.group_id === group.id),
+  }))
+  const fallbackRepos = repos.value.filter(
+    (repo) => repo.group_id === null || !knownGroupIds.has(repo.group_id),
+  )
+  if (fallbackRepos.length > 0) {
+    let fallbackGroup = result.find((group) => group.isSystem)
+    if (!fallbackGroup) {
+      fallbackGroup = {
+        key: 'ungrouped',
+        id: null,
+        name: '未分组',
+        isSystem: true,
+        repos: [],
+      }
+      result.push(fallbackGroup)
+    }
+    fallbackGroup.repos.push(...fallbackRepos)
+  }
   return result
 })
 
@@ -189,9 +224,12 @@ function openCreate(): void {
   form.baseline_entries = null
   form.proxy_mode = 'inherit'
   form.enabled = true
-  form.group_id = 0
+  form.group_id = defaultGroupId.value ?? 0
+  form.homepage_url = ''
   iconPreview.value = null
   iconData.value = null
+  iconSourceType.value = null
+  iconSourceUrl.value = null
   iconCleared.value = false
   formError.value = ''
   modalVisible.value = true
@@ -210,9 +248,12 @@ function openEdit(repo: RepoSummary): void {
   form.baseline_entries = repo.baseline_entries
   form.proxy_mode = repo.proxy_mode
   form.enabled = repo.enabled
-  form.group_id = repo.group_id ?? 0
+  form.group_id = repo.group_id ?? defaultGroupId.value ?? 0
+  form.homepage_url = repo.homepage_url ?? ''
   iconPreview.value = repo.icon_url
   iconData.value = null
+  iconSourceType.value = repo.icon_source_type
+  iconSourceUrl.value = repo.icon_source_url
   iconCleared.value = false
   formError.value = ''
   modalVisible.value = true
@@ -248,6 +289,16 @@ async function handleSave(): Promise<void> {
   }
 
   saving.value = true
+  const homepageUrl = form.homepage_url.trim() || null
+  const groupId = form.group_id > 0 ? form.group_id : null
+  const iconPayload = iconData.value
+    ? {
+        icon_data: iconData.value,
+        icon_source_type: iconSourceType.value ?? ('upload' as IconSourceType),
+        icon_source_url:
+          iconSourceType.value && iconSourceType.value !== 'upload' ? iconSourceUrl.value : null,
+      }
+    : {}
   try {
     if (modalMode.value === 'create') {
       const payload: RepoCreatePayload = {
@@ -258,10 +309,11 @@ async function handleSave(): Promise<void> {
         baseline_entries: baseline,
         proxy_mode: form.proxy_mode,
         enabled: form.enabled,
-        group_id: form.group_id === 0 ? null : form.group_id,
+        group_id: groupId,
+        homepage_url: homepageUrl,
+        ...iconPayload,
       }
       if (name) payload.name = name
-      if (iconData.value) payload.icon_data = iconData.value
       const created = await reposApi.create(payload)
       notifySuccess(`已添加仓库「${created.name}」`)
     } else if (editingId.value !== null) {
@@ -272,11 +324,12 @@ async function handleSave(): Promise<void> {
         baseline_entries: baseline,
         proxy_mode: form.proxy_mode,
         enabled: form.enabled,
-        group_id: form.group_id === 0 ? null : form.group_id,
+        group_id: groupId,
+        homepage_url: homepageUrl,
+        ...iconPayload,
       }
       if (name) payload.name = name
-      if (iconData.value) payload.icon_data = iconData.value
-      else if (iconCleared.value) payload.clear_icon = true
+      if (!iconData.value && iconCleared.value) payload.clear_icon = true
       const updated = await reposApi.update(editingId.value, payload)
       notifySuccess(`已更新仓库「${updated.name}」`)
     }
@@ -289,45 +342,164 @@ async function handleSave(): Promise<void> {
   }
 }
 
-function triggerIconPick(): void {
-  iconInput.value?.click()
-}
-
 function clearIcon(): void {
   iconPreview.value = null
   iconData.value = null
+  iconSourceType.value = null
+  iconSourceUrl.value = null
   iconCleared.value = true
 }
 
-function onIconPicked(event: Event): void {
+function openIconPicker(): void {
+  iconPickerError.value = ''
+  iconUrlInput.value =
+    iconSourceType.value === 'url' || iconSourceType.value === 'library'
+      ? iconSourceUrl.value ?? ''
+      : ''
+  iconWebsiteInput.value =
+    iconSourceType.value === 'website'
+      ? iconSourceUrl.value ?? ''
+      : form.homepage_url.trim()
+  libraryQuery.value = ''
+  libraryItems.value = []
+  libraryError.value = ''
+  librarySearched.value = false
+  if (iconSourceType.value === 'url' || iconSourceType.value === 'library') {
+    iconPickerTab.value = 'url'
+  } else if (iconSourceType.value === 'website') {
+    iconPickerTab.value = 'website'
+  } else if (iconSourceType.value === 'upload' || iconPreview.value) {
+    iconPickerTab.value = 'upload'
+  } else {
+    iconPickerTab.value = 'website'
+  }
+  iconPickerVisible.value = true
+}
+
+function applyIcon(dataUrl: string, sourceType: IconSourceType, sourceUrl: string | null): void {
+  iconData.value = dataUrl
+  iconPreview.value = dataUrl
+  iconSourceType.value = sourceType
+  iconSourceUrl.value = sourceUrl
+  iconCleared.value = false
+  formError.value = ''
+  iconPickerError.value = ''
+  iconPickerVisible.value = false
+}
+
+async function resolveIconFrom(method: 'url' | 'website'): Promise<void> {
+  if (iconResolving.value) return
+  const url = (method === 'website' ? iconWebsiteInput.value : iconUrlInput.value).trim()
+  if (!url) {
+    iconPickerError.value = method === 'website' ? '请输入官网地址' : '请输入图片链接'
+    return
+  }
+  iconPickerError.value = ''
+  iconResolving.value = true
+  try {
+    const result = await iconsApi.resolve({ method, url })
+    applyIcon(result.icon_data, result.source_type, result.source_url)
+  } catch (caught) {
+    iconPickerError.value = errorText(caught)
+  } finally {
+    iconResolving.value = false
+  }
+}
+
+function triggerIconFilePick(): void {
+  iconFileInput.value?.click()
+}
+
+function onIconFilePicked(event: Event): void {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
   input.value = ''
   if (!file) return
   if (!ICON_TYPES.has(file.type)) {
-    formError.value = '项目图标仅支持 PNG / JPEG / WebP / GIF / ICO 图片'
+    iconPickerError.value = '项目图标仅支持 PNG / JPEG / WebP / GIF / ICO / SVG 图片'
     return
   }
   if (file.size > ICON_MAX_BYTES) {
-    formError.value = '项目图标大小不能超过 512 KB'
+    iconPickerError.value = '项目图标大小不能超过 512 KB'
     return
   }
+  iconPickerError.value = ''
   const reader = new FileReader()
   reader.onload = () => {
     const result = typeof reader.result === 'string' ? reader.result : ''
     if (!result.startsWith('data:image/')) {
-      formError.value = '项目图标读取失败，请重新选择图片'
+      iconPickerError.value = '项目图标读取失败，请重新选择图片'
       return
     }
-    iconData.value = result
-    iconPreview.value = result
-    iconCleared.value = false
-    formError.value = ''
+    applyIcon(result, 'upload', null)
   }
   reader.onerror = () => {
-    formError.value = '项目图标读取失败，请重新选择图片'
+    iconPickerError.value = '项目图标读取失败，请重新选择图片'
   }
   reader.readAsDataURL(file)
+}
+
+async function searchLibrary(): Promise<void> {
+  if (libraryLoading.value) return
+  const keyword = libraryQuery.value.trim()
+  if (!keyword) {
+    libraryError.value = '请输入图标搜索关键词（建议使用英文）'
+    return
+  }
+  libraryLoading.value = true
+  libraryError.value = ''
+  try {
+    const result = await iconsApi.search(keyword)
+    libraryItems.value = result.items
+    librarySearched.value = true
+    if (result.items.length === 0) {
+      libraryError.value = '没有找到匹配图标，换个关键词试试'
+    }
+  } catch (caught) {
+    libraryItems.value = []
+    librarySearched.value = true
+    libraryError.value = errorText(caught)
+  } finally {
+    libraryLoading.value = false
+  }
+}
+
+function searchLibraryKeyword(keyword: string): void {
+  libraryQuery.value = keyword
+  void searchLibrary()
+}
+
+async function useLibraryIcon(item: IconLibraryItem): Promise<void> {
+  if (iconResolving.value) return
+  iconPickerError.value = ''
+  iconResolving.value = true
+  try {
+    const result = await iconsApi.resolve({ method: 'library', url: item.source_url })
+    applyIcon(result.icon_data, result.source_type, result.source_url)
+  } catch (caught) {
+    iconPickerError.value = errorText(caught)
+  } finally {
+    iconResolving.value = false
+  }
+}
+
+async function moveGroup(group: RepoGroupView, direction: -1 | 1): Promise<void> {
+  if (reorderLoading.value || group.id === null) return
+  const ordered = groups.value.slice()
+  const index = ordered.findIndex((item) => item.id === group.id)
+  const target = index + direction
+  if (index < 0 || target < 0 || target >= ordered.length) return
+  const [moved] = ordered.splice(index, 1)
+  ordered.splice(target, 0, moved)
+  reorderLoading.value = true
+  try {
+    await repoGroupsApi.reorder(ordered.map((item) => item.id))
+    await load(true)
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    reorderLoading.value = false
+  }
 }
 
 function openCreateGroup(): void {
@@ -370,7 +542,7 @@ async function handleSaveGroup(): Promise<void> {
 }
 
 async function handleDeleteGroup(group: RepoGroupView): Promise<void> {
-  if (group.id === null || deletingGroupId.value !== null) return
+  if (group.id === null || group.isSystem || deletingGroupId.value !== null) return
   const confirmed = await confirmAction({
     title: `删除分组「${group.name}」`,
     content:
@@ -489,7 +661,7 @@ onMounted(() => {
         刷新仓库列表失败：{{ error }}
       </n-alert>
 
-      <div v-if="repos.length === 0 && groups.length === 0" class="empty-card">
+      <div v-if="repos.length === 0 && customGroupCount === 0" class="empty-card">
         <n-empty description="还没有监控任何仓库">
           <template #extra>
             <n-button type="primary" @click="openCreate">新增第一个仓库</n-button>
@@ -499,9 +671,9 @@ onMounted(() => {
 
       <template v-else>
         <p class="list-summary muted">
-          共 {{ repos.length }} 个仓库，启用 {{ repos.filter((item) => item.enabled).length }} 个，{{ groups.length }} 个分组
+          共 {{ repos.length }} 个仓库，启用 {{ repos.filter((item) => item.enabled).length }} 个，{{ customGroupCount }} 个分组
         </p>
-        <section v-for="group in groupedRepos" :key="group.key" class="repo-group">
+        <section v-for="(group, groupIndex) in groupedRepos" :key="group.key" class="repo-group">
           <div class="repo-group-head">
             <button
               type="button"
@@ -515,7 +687,23 @@ onMounted(() => {
             </button>
             <div class="repo-group-actions">
               <n-button
-                v-if="group.id !== null"
+                size="tiny"
+                quaternary
+                :disabled="groupIndex === 0 || reorderLoading || group.id === null"
+                @click="moveGroup(group, -1)"
+              >
+                上移
+              </n-button>
+              <n-button
+                size="tiny"
+                quaternary
+                :disabled="groupIndex === groupedRepos.length - 1 || reorderLoading || group.id === null"
+                @click="moveGroup(group, 1)"
+              >
+                下移
+              </n-button>
+              <n-button
+                v-if="group.id !== null && !group.isSystem"
                 size="tiny"
                 quaternary
                 type="error"
@@ -544,6 +732,22 @@ onMounted(() => {
                     rel="noopener noreferrer"
                     :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
                   >{{ repo.owner }}/{{ repo.repo }}</a>
+                  <a
+                    v-if="repo.homepage_url"
+                    class="repo-homepage-link"
+                    :href="repo.homepage_url"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    title="打开官网"
+                    aria-label="打开官网"
+                  >
+                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                      <path
+                        fill="currentColor"
+                        d="M10 1h5v5h-2V3.41L7.7 8.71 6.29 7.3 11.59 2H10V1ZM2 3h5v2H4v7h7V9h2v6H2V3Z"
+                      />
+                    </svg>
+                  </a>
                 </div>
               </div>
               <div class="repo-card-head-right">
@@ -647,6 +851,19 @@ onMounted(() => {
           <n-input v-model:value="form.name" placeholder="留空默认取仓库名" maxlength="100" />
         </n-form-item>
 
+        <n-form-item label="官网地址">
+          <n-input
+            v-model:value="form.homepage_url"
+            placeholder="https://example.com（选填）"
+            maxlength="512"
+            clearable
+            autocomplete="off"
+          />
+          <template #feedback>
+            <span class="form-hint">设置后，仓库卡片中的仓库名旁会显示官网跳转小图标。</span>
+          </template>
+        </n-form-item>
+
         <div class="form-grid-2">
           <n-form-item label="分组">
             <n-select v-model:value="form.group_id" :options="groupSelectOptions" />
@@ -661,8 +878,8 @@ onMounted(() => {
               </div>
               <div v-else class="repo-icon-empty muted small">未导入</div>
               <div class="repo-icon-actions">
-                <n-button size="small" :disabled="saving" @click="triggerIconPick">
-                  {{ iconPreview ? '更换图标' : '导入图标' }}
+                <n-button size="small" :disabled="saving" @click="openIconPicker">
+                  {{ iconPreview ? '更换图标' : '设置图标' }}
                 </n-button>
                 <n-button
                   v-if="iconPreview"
@@ -675,16 +892,10 @@ onMounted(() => {
                   移除
                 </n-button>
               </div>
-              <input
-                ref="iconInput"
-                class="repo-icon-input"
-                type="file"
-                accept="image/png,image/jpeg,image/webp,image/gif,image/x-icon,.ico"
-                @change="onIconPicked"
-              />
             </div>
             <template #feedback>
-              <span class="form-hint">PNG / JPEG / WebP / GIF / ICO，≤ 512 KB；不导入则卡片不显示图标。</span>
+              <span class="form-hint">支持官网自动获取、图片链接、本地上传或图标库；不设置则不显示。</span>
+              <span v-if="iconSourceLabel" class="form-hint form-hint--block">当前来源：{{ iconSourceLabel }}</span>
             </template>
           </n-form-item>
         </div>
@@ -787,6 +998,121 @@ onMounted(() => {
         <div class="modal-footer">
           <n-button :disabled="groupSaving" @click="groupModalVisible = false">取消</n-button>
           <n-button type="primary" :loading="groupSaving" @click="handleSaveGroup">创建分组</n-button>
+        </div>
+      </template>
+    </n-modal>
+
+    <n-modal
+      v-model:show="iconPickerVisible"
+      preset="card"
+      title="设置项目图标"
+      class="icon-picker-modal"
+      :mask-closable="!iconResolving"
+      :closable="!iconResolving"
+    >
+      <div v-if="iconPreview" class="icon-picker-current">
+        <img :src="iconPreview" alt="当前项目图标" />
+        <div>
+          <div class="icon-picker-current-title">当前图标</div>
+          <div v-if="iconSourceLabel" class="muted small">{{ iconSourceLabel }}</div>
+        </div>
+      </div>
+      <n-alert v-if="iconPickerError" type="error" :bordered="false" class="mb-12">
+        {{ iconPickerError }}
+      </n-alert>
+      <n-tabs v-model:value="iconPickerTab" type="line" animated>
+        <n-tab-pane name="website" tab="官网获取">
+          <p class="form-hint mb-12">
+            输入官网地址，自动抓取站点 favicon 并转换为标准图标（栅格统一为 128×128 PNG）。
+          </p>
+          <div class="icon-picker-row">
+            <n-input
+              v-model:value="iconWebsiteInput"
+              placeholder="https://example.com"
+              autocomplete="off"
+              @keyup.enter="resolveIconFrom('website')"
+            />
+            <n-button type="primary" :loading="iconResolving" @click="resolveIconFrom('website')">
+              抓取图标
+            </n-button>
+          </div>
+        </n-tab-pane>
+        <n-tab-pane name="url" tab="图片链接">
+          <p class="form-hint mb-12">
+            输入图片直链（PNG/JPEG/WebP/GIF/ICO/SVG），自动下载缓存；以后回到这里修改链接并重新导入即可更换图标。
+          </p>
+          <div class="icon-picker-row">
+            <n-input
+              v-model:value="iconUrlInput"
+              placeholder="https://example.com/logo.png"
+              autocomplete="off"
+              @keyup.enter="resolveIconFrom('url')"
+            />
+            <n-button type="primary" :loading="iconResolving" @click="resolveIconFrom('url')">
+              下载图标
+            </n-button>
+          </div>
+        </n-tab-pane>
+        <n-tab-pane name="upload" tab="本地上传">
+          <p class="form-hint mb-12">
+            选择本地图片；保存时栅格图转为 128×128 标准 PNG，SVG 清洗后保留矢量。
+          </p>
+          <n-button @click="triggerIconFilePick">选择本地图片</n-button>
+          <input
+            ref="iconFileInput"
+            class="repo-icon-input"
+            type="file"
+            accept="image/png,image/jpeg,image/webp,image/gif,image/x-icon,.ico,image/svg+xml,.svg"
+            @change="onIconFilePicked"
+          />
+        </n-tab-pane>
+        <n-tab-pane name="library" tab="图标库">
+          <p class="form-hint mb-12">
+            搜索并选择 Iconify 图标库中的图标，下载后转为标准图标并缓存。
+          </p>
+          <div class="icon-picker-row">
+            <n-input
+              v-model:value="libraryQuery"
+              placeholder="搜索图标，如 github、docker、python"
+              autocomplete="off"
+              @keyup.enter="searchLibrary"
+            />
+            <n-button type="primary" :loading="libraryLoading" @click="searchLibrary">搜索</n-button>
+          </div>
+          <div class="icon-library-quick">
+            <n-button
+              v-for="keyword in ['github', 'docker', 'python', 'typescript', 'react', 'vue', 'rust', 'go']"
+              :key="keyword"
+              size="tiny"
+              quaternary
+              @click="searchLibraryKeyword(keyword)"
+            >
+              {{ keyword }}
+            </n-button>
+          </div>
+          <n-alert v-if="libraryError" type="warning" :bordered="false" class="mb-12">
+            {{ libraryError }}
+          </n-alert>
+          <div v-if="libraryLoading" class="icon-library-loading muted small">正在搜索图标库…</div>
+          <div v-else-if="libraryItems.length > 0" class="icon-library-grid">
+            <button
+              v-for="item in libraryItems"
+              :key="item.id"
+              type="button"
+              class="icon-library-item"
+              :title="item.id"
+              :disabled="iconResolving"
+              @click="useLibraryIcon(item)"
+            >
+              <img :src="item.preview_url" :alt="item.id" loading="lazy" />
+              <span>{{ item.name }}</span>
+            </button>
+          </div>
+        </n-tab-pane>
+      </n-tabs>
+      <template #footer>
+        <div class="modal-footer">
+          <n-button :disabled="iconResolving" @click="iconPickerVisible = false">关闭</n-button>
         </div>
       </template>
     </n-modal>
