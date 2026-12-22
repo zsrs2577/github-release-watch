@@ -888,6 +888,13 @@ button {
   flex-shrink: 0;
 }
 
+.repo-card-head-main {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  min-width: 0;
+}
+
 .repo-icon-card {
   width: 38px;
   height: 38px;

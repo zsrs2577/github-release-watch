@@ -738,37 +738,7 @@ onMounted(() => {
             <div v-if="group.repos.length > 0" class="repo-grid">
               <article v-for="(repo, repoIndex) in group.repos" :key="repo.id" class="repo-card">
             <div class="repo-card-head">
-              <div class="repo-card-title">
-                <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
-                  {{ repo.name }}
-                </router-link>
-                <div class="repo-slug small">
-                  <a
-                    class="link repo-slug-link"
-                    :href="repo.url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
-                  >{{ repo.owner }}/{{ repo.repo }}</a>
-                  <a
-                    v-if="repo.homepage_url"
-                    class="repo-homepage-link"
-                    :href="repo.homepage_url"
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    title="打开官网"
-                    aria-label="打开官网"
-                  >
-                    <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-                      <path
-                        fill="currentColor"
-                        d="M10 1h5v5h-2V3.41L7.7 8.71 6.29 7.3 11.59 2H10V1ZM2 3h5v2H4v7h7V9h2v6H2V3Z"
-                      />
-                    </svg>
-                  </a>
-                </div>
-              </div>
-              <div class="repo-card-head-right">
+              <div class="repo-card-head-main">
                 <img
                   v-if="repo.icon_url"
                   class="repo-icon-card"
@@ -776,6 +746,38 @@ onMounted(() => {
                   :alt="`${repo.name} 图标`"
                   loading="lazy"
                 />
+                <div class="repo-card-title">
+                  <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
+                    {{ repo.name }}
+                  </router-link>
+                  <div class="repo-slug small">
+                    <a
+                      class="link repo-slug-link"
+                      :href="repo.url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
+                    >{{ repo.owner }}/{{ repo.repo }}</a>
+                    <a
+                      v-if="repo.homepage_url"
+                      class="repo-homepage-link"
+                      :href="repo.homepage_url"
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      title="打开官网"
+                      aria-label="打开官网"
+                    >
+                      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
+                        <path
+                          fill="currentColor"
+                          d="M10 1h5v5h-2V3.41L7.7 8.71 6.29 7.3 11.59 2H10V1ZM2 3h5v2H4v7h7V9h2v6H2V3Z"
+                        />
+                      </svg>
+                    </a>
+                  </div>
+                </div>
+              </div>
+              <div class="repo-card-head-right">
                 <div class="tag-group">
                   <n-tag :type="repo.enabled ? 'success' : 'default'" size="small" :bordered="false">
                     {{ repo.enabled ? '已启用' : '已停用' }}
