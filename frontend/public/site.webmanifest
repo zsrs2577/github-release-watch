@@ -1,0 +1,13 @@
+{
+  "name": "GitHub Release Watch",
+  "short_name": "GRW",
+  "description": "GitHub 版本监控与中文审核整理",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f4f6f9",
+  "theme_color": "#24292f",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

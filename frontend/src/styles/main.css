@@ -390,9 +390,13 @@ button {
 }
 
 .sider-brand {
+  display: flex;
+  align-items: center;
+  gap: 8px;
   font-weight: 700;
   font-size: 14px;
   color: var(--color-text);
+  white-space: nowrap;
 }
 
 .sider-subtitle {
@@ -536,15 +540,11 @@ button {
 }
 
 .auth-logo {
-  width: 52px;
-  height: 52px;
   flex-shrink: 0;
   display: flex;
   align-items: center;
   justify-content: center;
   border-radius: 14px;
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
 }
 
 .auth-title {
@@ -2083,6 +2083,47 @@ button {
   border-radius: 6px;
   background: #eef1f6;
   font-size: 12px;
+  word-break: break-all;
+}
+
+.github-test-panel {
+  margin-top: 14px;
+  padding: 14px 16px;
+  border: 1px solid var(--color-border);
+  border-radius: 10px;
+  background: var(--color-surface-muted);
+}
+
+.github-check-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.github-check-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-border);
+  border-radius: 8px;
+  background: var(--color-surface);
+  min-width: 0;
+}
+
+.github-check-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.github-check-label {
+  font-weight: 600;
+}
+
+.github-check-url {
   word-break: break-all;
 }
 

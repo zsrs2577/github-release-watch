@@ -11,6 +11,8 @@ import type {
   EnqueueResponse,
   GitHubOAuthStartResponse,
   GitHubOAuthStatus,
+  GithubTestRequest,
+  GithubTestResult,
   HealthResponse,
   IconLibraryItem,
   IconResolvePayload,
@@ -83,6 +85,9 @@ export const settingsApi = {
 
   testLlm: (payload: LlmTestRequest) =>
     apiRequest<LlmTestResponse>('/api/settings/llm/test', { method: 'POST', body: payload }),
+
+  testGithub: (payload: GithubTestRequest) =>
+    apiRequest<GithubTestResult>('/api/settings/github/test', { method: 'POST', body: payload }),
 }
 
 export const githubOAuthApi = {

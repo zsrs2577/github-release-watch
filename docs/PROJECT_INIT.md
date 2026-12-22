@@ -280,7 +280,7 @@ github-release-watch/
 - 会话 `expires_at` 滑动续期（活跃时延长至 `session_days`），`absolute_expires_at` 上限 `session_max_days`；`logout` 撤销当前会话，`logout-all` 撤销全部。
 - 除登录、OAuth 回调和静态资源外，所有状态变更 API 需要 `X-CSRF-Token`，与会话中的 CSRF token 常数时间比较。
 - 敏感操作需要 `elevated_until` 未过期；过期返回 `403 ELEVATE_REQUIRED`，前端弹 TOTP 模态后调用 `POST /api/auth/elevate` 并重试原请求。
-- **需要 elevate**：写入/删除 LLM 密钥、测试 LLM、修改敏感设置、修改/删除 GitHub OAuth 凭据、连接/断开 GitHub、删除仓库、backfill、批量审核、导出全量、logout-all、生成新管理员密码。单版本编辑/通过/驳回/重审、单仓库手动检查不需要。
+- **需要 elevate**：写入/删除 LLM 密钥、测试 LLM、测试 GitHub 连通性、修改敏感设置、修改/删除 GitHub OAuth 凭据、连接/断开 GitHub、删除仓库、backfill、批量审核、导出全量、logout-all、生成新管理员密码。单版本编辑/通过/驳回/重审、单仓库手动检查不需要。
 - 密码哈希指纹变化（环境变量变更/重置）或管理员密码重置时撤销全部会话；TOTP 重置同理。
 - 登录/限速/会话逻辑在单进程内存与数据库内实现，不依赖外部 OpenResty。
 
@@ -410,6 +410,8 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
 - 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、审核结果无错误、有非空原文与草稿、置信度达到门槛且无活动重审任务，直接转为 `approved` 并写入 `review_note`；项目自身的 breaking/security/major 风险标记不参与判断；原文正文为空的版本一律不自动通过；保存自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
 - 安装包挑选：`discover_releases_api` 解析 release 的 `assets`（id/name/url/size/content_type/label）写入 `releases.assets_json`；仓库 About 通过 `GET /repos/{owner}/{repo}` 写入 `repos.about_json`。新版本、资产变化或缺少 `packages_json` 时，抓取任务入队 `release_packages` 任务；历史版本首次最多补最新 3 个，新版本全部处理；`packages_v1` 提示词读取 `package_targets` 设置，只让 LLM 返回目标 `platform + arch` 匹配的 `asset_id` 与类型/中文标签，程序再按 `asset_id` 回填 GitHub 原始 `browser_download_url`，并再次校验目标；不下载、不转存，也不接受模型返回的 URL。默认目标为 Windows x64 与 Ubuntu/Debian x86_64，标签会完整写出目标名。没有匹配包时保存空数组；`packages_json` 为 `null` 表示尚未分类。仓库页“最新安装包”取按发布时间倒序第一个 `packages_json` 非空的版本；版本详情页展示该版本自己的 `packages_json`。
+- 仓库简介：About 每 24 小时最多向 GitHub 刷新一次（`about_fetched_at`，手动“彻底重新获取”除外），失败不影响版本抓取；原文变化时旧译文失效。`about_v1` 提示词将简介翻译并清理为纯简体中文（保留产品名/平台/语言/协议等专有名词，去掉中英重复与英文整句），由 `repo_about` 任务异步保存 `description_zh` 与原文哈希；翻译失败按天重试，不在每次抓取重复调用 LLM。仓库页展示中文译文并可展开原文。
+- GitHub 连通性测试：设置页在 GitHub 抓取代理下提供“测试 GitHub 连通性”按钮，调用 `POST /api/settings/github/test`（elevate），使用当前表单中的代理/超时或已保存值，依次测试 API、网页、Raw、git；结果向下展开显示每项状态、HTTP 码、耗时与错误，代理凭据脱敏，不保存表单。
 - 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。

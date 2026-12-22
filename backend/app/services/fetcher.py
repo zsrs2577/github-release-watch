@@ -14,7 +14,7 @@ from sqlalchemy.orm import Session
 from ..core.logging import get_logger
 from ..core.timeutil import to_iso, utcnow
 from ..db.models import Audit, Job, Release, Repo, Run
-from . import github, github_oauth, jobs, llm, search, settings as settings_service
+from . import about as about_service, github, github_oauth, jobs, llm, search, settings as settings_service
 
 logger = get_logger("fetcher")
 
@@ -255,9 +255,13 @@ def process_fetch_result(
     meta: dict[str, Any] = {}
     meta["llm_auto_audit"] = bool(values.get("llm_auto_audit", True))
     meta["llm_configured"] = settings_service.llm_configured(db)
+    about_meta: dict[str, Any] = {"fetched": False, "enqueued": False, "reused": False, "skipped_reason": None}
     if discovery.about:
-        repo.about_json = json.dumps(discovery.about, ensure_ascii=False, sort_keys=True)
+        previous_about = about_service.parse_about(repo.about_json)
+        merged_about = about_service.merge_fetched(previous_about, discovery.about)
+        repo.about_json = about_service.dump_about(merged_about)
         repo.about_fetched_at = now
+        about_meta["fetched"] = True
     if discovery.notes:
         meta["discovery_notes"] = discovery.notes
     if discovery.errors:
@@ -544,6 +548,22 @@ def process_fetch_result(
                     packages_meta["reused"] += 1
             db.flush()
     meta["packages"] = packages_meta
+    about_data = about_service.parse_about(repo.about_json)
+    if about_service.needs_translation(about_data) and about_service.translation_due(about_data, now):
+        if not llm_ok:
+            about_meta["skipped_reason"] = "llm_not_configured"
+        elif llm.budget_exhausted(db):
+            about_meta["skipped_reason"] = "budget_exhausted"
+        else:
+            job, created_job = jobs.enqueue_about(
+                db, repo.id, "backfill" if trigger == "backfill" else "auto"
+            )
+            if created_job:
+                about_meta["enqueued"] = True
+            else:
+                about_meta["reused"] = True
+            db.flush()
+    meta["about"] = about_meta
     meta["created_versions"] = [row.version for row in created]
     meta["updated_versions"] = updated_versions
     if deferred_versions:
@@ -659,7 +679,15 @@ def execute_fetch_job(runtime: Any, job_id: int) -> None:
         # 释放此前写入产生的 SQLite 写锁；token 续期与网络发现期间不得持有写事务。
         db.commit()
         token = github_oauth.ensure_valid_access_token(runtime)
-        discovery = github.discover_remote_versions(db, runtime, repo, values, token=token)
+        refresh_about = backfill or about_service.refresh_due(repo.about_fetched_at, utcnow())
+        discovery = github.discover_remote_versions(
+            db,
+            runtime,
+            repo,
+            values,
+            token=token,
+            refresh_about=refresh_about,
+        )
         if discovery.auth_failed:
             # Releases/Tags API 带 token 返回 401：匿名 API 已在本轮回退，清理失效授权供后续使用。
             github_oauth.invalidate_access_token(db, runtime)

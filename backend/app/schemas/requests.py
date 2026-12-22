@@ -119,3 +119,10 @@ class LlmTestRequest(BaseModel):
     timeout_seconds: int | None = None
     max_output_tokens: int | None = None
     proxy: str | None = None
+
+
+class GithubTestRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    proxy: str | None = None
+    timeout_seconds: int | None = Field(default=None, ge=5, le=120)

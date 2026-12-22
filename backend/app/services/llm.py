@@ -27,6 +27,11 @@ from ..prompts.audit_v3 import (
     build_summary_user_prompt,
     build_user_prompt,
 )
+from ..prompts.about_v1 import (
+    PROMPT_VERSION as ABOUT_PROMPT_VERSION,
+    SYSTEM_PROMPT as ABOUT_SYSTEM_PROMPT,
+    build_user_prompt as build_about_user_prompt,
+)
 from ..prompts.packages_v1 import (
     PROMPT_VERSION as PACKAGES_PROMPT_VERSION,
     SYSTEM_PROMPT as PACKAGES_SYSTEM_PROMPT,
@@ -39,8 +44,9 @@ from ..schemas.audit import (
     parse_cached_result,
     render_draft_md,
 )
+from ..schemas.about import parse_about_result, validate_about_translation
 from ..schemas.packages import parse_packages_result
-from . import jobs, search, secrets as secrets_service, settings as settings_service
+from . import about as about_service, jobs, search, secrets as secrets_service, settings as settings_service
 from .settings import parse_value, validate_llm_base_url
 
 logger = get_logger("llm")
@@ -887,6 +893,110 @@ def execute_packages_job(runtime: Any, job_id: int) -> None:
             return
         repo = db.get(Repo, release.repo_id)
         classify_release_packages(db, runtime, release, repo)
+        job.status = "done"
+        job.leased_until = None
+        job.last_error = None
+        job.updated_at = utcnow()
+        db.flush()
+
+
+def translate_repo_about(
+    db: Session,
+    runtime: Any,
+    repo: Repo,
+    *,
+    force: bool = False,
+) -> dict[str, Any] | None:
+    """把仓库 GitHub About 简介翻译/清理为中文并保存；返回更新后的 About。"""
+
+    data = about_service.parse_about(repo.about_json)
+    if data is None or not about_service.description_text(data):
+        return None
+    if not force and not about_service.needs_translation(data):
+        return data
+    cfg = build_llm_config(db, runtime)
+    if not cfg.configured:
+        raise LLMNotConfigured("LLM 未配置完整")
+    if budget_exhausted(db):
+        raise LLMBudgetExhausted("最近 24 小时 token 预算已用尽")
+    description = about_service.description_text(data)
+    messages = [
+        {"role": "system", "content": ABOUT_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": build_about_user_prompt(
+                repo_full_name=f"{repo.owner}/{repo.repo}",
+                description=description,
+            ),
+        },
+    ]
+    last_error = ""
+    translation = ""
+    for attempt in range(2):
+        response = chat_completion(
+            db,
+            runtime,
+            cfg,
+            messages,
+            purpose="about",
+            release_id=None,
+            prompt_version=ABOUT_PROMPT_VERSION,
+            max_tokens=min(cfg.max_output_tokens, 1024),
+        )
+        try:
+            translation = parse_about_result(response.content)
+            validate_about_translation(description, translation)
+        except ValueError as exc:
+            last_error = _sanitize(exc, 220)
+            logger.warning("仓库 %s 简介翻译输出校验失败（第 %d 次）：%s", repo.repo, attempt + 1, last_error)
+            if attempt == 0:
+                messages = messages + [
+                    {"role": "assistant", "content": response.content[:2000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"上一次输出无法通过 JSON/schema 校验：{last_error}。"
+                            "请只输出一个符合 system 中 schema 的 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。"
+                        ),
+                    },
+                ]
+                continue
+            raise LLMError(f"简介翻译输出校验失败：{last_error}") from None
+        break
+    updated = about_service.apply_translation(
+        data,
+        translation,
+        model=cfg.model,
+        now=utcnow(),
+    )
+    updated.pop("translation_attempted_at", None)
+    repo.about_json = about_service.dump_about(updated)
+    repo.updated_at = utcnow()
+    db.flush()
+    return updated
+
+
+def execute_about_job(runtime: Any, job_id: int) -> None:
+    """执行 repo_about 任务；失败由调度器重试，不影响抓取与审核。"""
+
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        if job is None or job.status != "running":
+            return
+        payload = jobs.get_job_payload(job)
+        repo = db.get(Repo, payload.get("repo_id")) if payload.get("repo_id") is not None else None
+        if repo is None:
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        data = about_service.parse_about(repo.about_json)
+        if not about_service.needs_translation(data):
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        translate_repo_about(db, runtime, repo)
         job.status = "done"
         job.leased_until = None
         job.last_error = None

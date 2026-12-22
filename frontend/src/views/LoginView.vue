@@ -3,7 +3,8 @@ import { nextTick, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NForm, NFormItem, NIcon, NInput } from 'naive-ui'
 import type { InputInst } from 'naive-ui'
-import { CloudUploadOutline, LockClosedOutline, ShieldCheckmarkOutline } from '@vicons/ionicons5'
+import { LockClosedOutline, ShieldCheckmarkOutline } from '@vicons/ionicons5'
+import AppBrandIcon from '../components/AppBrandIcon.vue'
 import { isApiError } from '../api/client'
 import { useSessionStore } from '../stores/session'
 import { errorText } from '../utils/feedback'
@@ -117,7 +118,7 @@ onBeforeUnmount(() => {
     <div class="auth-card">
       <div class="auth-brand">
         <div class="auth-logo">
-          <n-icon size="32"><CloudUploadOutline /></n-icon>
+          <app-brand-icon :size="44" />
         </div>
         <div>
           <h1 class="auth-title">GitHub Release Watch</h1>

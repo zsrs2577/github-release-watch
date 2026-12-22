@@ -153,6 +153,7 @@
 | GET `/api/settings` | 读取设置 | 会话 |
 | PUT `/api/settings` | 保存设置，body 为键值对象（任意子集） | 会话 + CSRF；若包含敏感键则 elevate |
 | POST `/api/settings/llm/test` | 用当前（或覆盖）配置测试 chat completions | 会话 + CSRF + elevate |
+| POST `/api/settings/github/test` | 测试 GitHub API/网页/Raw/git 连通性 | 会话 + CSRF + elevate |
 
 `PUT /api/settings` 约定：
 
@@ -181,6 +182,15 @@
 ```
 
 响应 `{"ok": true, "model": "...", "latency_ms": 123, "reply": "...", "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}}`；上游失败返回 `502 UPSTREAM_ERROR`（`message` 可展示），未配置返回 `409 LLM_NOT_CONFIGURED`。
+
+`POST /api/settings/github/test`：
+
+```json
+// 请求（所有字段可选；省略使用已保存值，proxy 传空字符串表示直连；不会保存任何修改）
+{"proxy": "http://192.168.4.5:7897", "timeout_seconds": 20}
+```
+
+响应 `{"ok": true, "proxy": "http://***:***@host:port", "proxy_from_form": true, "timeout_seconds": 20, "checked_at": "...", "checks": [{"key": "api|web|raw|git", "label": "...", "url": "...", "ok": true, "status_code": 200, "latency_ms": 321, "error": null, "detail": null}]}`。`api` 使用已保存的 GitHub OAuth token（401 时自动匿名重试并标注），`git` 使用 `git ls-remote`；代理凭据在响应与审计日志中始终脱敏；任一项失败 `ok=false` 但仍返回 200 与逐项结果。`proxy` 非法返回 `422`，需要 TOTP 二次验证。
 
 ## 4. GitHub OAuth
 
@@ -268,7 +278,11 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 {
   "...": "RepoSummary 的全部字段",
   "about": {
-    "description": "项目简介",
+    "description": "项目简介（优先为中文译文）",
+    "description_original": "原始 GitHub 简介",
+    "translated": true,
+    "translated_at": "2026-12-22T15:00:00Z",
+    "model": "deepseek-chat",
     "homepage": "https://example.com",
     "topics": ["windows", "tool"],
     "language": "Rust",
@@ -302,7 +316,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`about` 可为 `null`（尚未抓取）；`latest_packages` 可为 `null`，它取**最新一个有匹配安装包的版本**，不是简单取最新版本；`packages` 中的 `url` 始终是 GitHub 原始下载链接。
+`about` 可为 `null`（尚未抓取）；`description` 优先返回 LLM 翻译/清理后的简体中文，`description_original` 保留 GitHub 原文，`translated=false` 时表示尚未翻译或原文已变化、当前回退为原文；`latest_packages` 可为 `null`，它取**最新一个有匹配安装包的版本**，不是简单取最新版本；`packages` 中的 `url` 始终是 GitHub 原始下载链接。
 
 ### 端点
 
