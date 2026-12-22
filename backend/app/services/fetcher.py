@@ -174,6 +174,31 @@ def effective_baseline_entries(repo: Repo, values: dict[str, Any]) -> int:
     return int(values.get("baseline_entries", 10))
 
 
+def _recency_key(item: Any) -> tuple[int, datetime, Any]:
+    """最近版本排序键：有发布时间的优先，再按时间与语义版本比较。"""
+
+    published = getattr(item, "published_at", None)
+    return (
+        1 if published is not None else 0,
+        published or datetime.min,
+        github.ver_key(str(getattr(item, "version", "") or "")),
+    )
+
+
+def _pick_baseline(pool: list[Any], limit: int) -> list[Any]:
+    """baseline 优先取最近发布的版本，避免旧版本号规则重置后选中远古 tag。"""
+
+    if limit <= 0:
+        return []
+    dated = [item for item in pool if getattr(item, "published_at", None) is not None]
+    undated = [item for item in pool if getattr(item, "published_at", None) is None]
+    dated.sort(key=lambda item: (item.published_at, github.ver_key(item.version)))
+    if len(dated) >= limit:
+        return dated[-limit:]
+    undated.sort(key=lambda item: github.ver_key(item.version))
+    return dated + undated[-(limit - len(dated)) :]
+
+
 def compute_next_check(
     now: datetime,
     interval_minutes: int,
@@ -249,7 +274,7 @@ def process_fetch_result(
     if not no_stable and not no_versions:
         if baseline_mode:
             limit = effective_baseline_entries(repo, values)
-            picked = pool[-limit:] if limit > 0 else []
+            picked = _pick_baseline(pool, limit)
             if len(picked) > max_new:
                 baseline_truncated = len(picked) - max_new
                 picked = picked[-max_new:]
@@ -261,15 +286,44 @@ def process_fetch_result(
             if known_rows:
                 known_max = max(known_rows, key=lambda row: github.ver_key(row.version))
             if known_max is None:
-                candidates = list(pool)
+                candidates = sorted(pool, key=_recency_key)
             else:
                 latest = max(pool, key=lambda item: github.ver_key(item.version))
-                if github.ver_key(latest.version) < github.ver_key(known_max.version):
+                known_max_published = max(
+                    (row.published_at for row in known_rows if row.published_at is not None),
+                    default=None,
+                )
+
+                candidate_map: dict[str, github.RemoteVersion] = {}
+                newer_date_candidate = False
+                for item in pool:
+                    key = github.canon(item.version)
+                    if key in existing:
+                        continue
+                    if known_max_published is None:
+                        include = github.ver_key(item.version) > github.ver_key(known_max.version)
+                    elif item.published_at is None:
+                        # 已有带发布时间的版本时，无日期的旧 tag 不参与增量发现。
+                        include = False
+                    elif item.published_at > known_max_published:
+                        include = True
+                        newer_date_candidate = True
+                    else:
+                        include = bool(
+                            item.published_at == known_max_published
+                            and github.ver_key(item.version) > github.ver_key(known_max.version)
+                        )
+                    if include:
+                        candidate_map[key] = item
+                if (
+                    github.ver_key(latest.version) < github.ver_key(known_max.version)
+                    and not newer_date_candidate
+                ):
                     raise FetchPermanentError(
                         f"版本回归：最新版本 {latest.version} 小于已记录版本 {known_max.version}"
                         "（可能回滚或版本号规则变化），请人工确认"
                     )
-                candidates = [item for item in pool if github.ver_key(item.version) > github.ver_key(known_max.version)]
+                candidates = sorted(candidate_map.values(), key=_recency_key)
             new_items = candidates[:max_new]
             deferred = candidates[max_new:]
             deferred_versions = [item.version for item in deferred]
@@ -439,8 +493,7 @@ def process_fetch_result(
         meta["deferred_versions"] = deferred_versions
 
     # 仓库状态
-    all_versions.sort(key=lambda row: github.ver_key(row.version))
-    repo.last_version = all_versions[-1].version if all_versions else None
+    repo.last_version = max(all_versions, key=_recency_key).version if all_versions else None
     repo.last_checked_at = now
     repo.last_success_at = now
     if trigger == "backfill" and repo.next_check_at is not None and repo.next_check_at > now:

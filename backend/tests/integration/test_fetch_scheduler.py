@@ -264,7 +264,8 @@ def test_fetch_api_plus_git_baseline_and_existing_rerun(app_factory) -> None:
         assert by_version["v1.2.0"].raw_body == ""
         assert by_version["v1.1.0"].raw_hash
         repo_row = db.get(Repo, rid)
-        assert repo_row.last_version == "v1.2.0"
+        # 无发布时间的 tag 不再压过带发布时间的版本
+        assert repo_row.last_version == "v1.1.0"
         assert repo_row.last_success_at is not None and repo_row.last_checked_at is not None
         assert repo_row.next_check_at > utcnow()
         assert repo_row.last_error is None
@@ -337,6 +338,72 @@ def test_fetch_global_baseline_setting_and_llm_auto_audit_disabled(app_factory) 
     with client.app.state.runtime.session() as db:
         releases = db.query(Release).all()
         assert [r.version for r in releases] == ["v1.1.0"]
+
+
+def test_fetch_version_scheme_reset_uses_publish_dates(app_factory) -> None:
+    """旧版本号规则（0.22.x）与当前规则（v0.8.x）并存时，以发布时间判断最近版本。"""
+
+    fake = FakeGitHub(
+        releases=[
+            _release("0.22.12", "old", published="2019-01-27T12:10:52Z"),
+            _release("0.22.11", "old", published="2018-09-02T08:53:54Z"),
+            _release("v0.8.4", "current", published="2026-11-16T18:33:25Z"),
+            _release("v0.8.3", "previous", published="2026-09-25T16:59:43Z"),
+            _release("v0.8.2", "previous", published="2026-09-03T17:00:05Z"),
+        ],
+        git_tags=["0.22.6", "0.22.7", "0.22.8", "v0.8.2", "v0.8.3", "v0.8.4"],
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, baseline_entries=3)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    run = _runs(client)[0]
+    assert run.status == "success"
+    meta = json.loads(run.meta_json)
+    assert meta["created_versions"] == ["v0.8.2", "v0.8.3", "v0.8.4"]
+    with client.app.state.runtime.session() as db:
+        assert {r.version for r in db.query(Release).all()} == {"v0.8.2", "v0.8.3", "v0.8.4"}
+        assert db.get(Repo, rid).last_version == "v0.8.4"
+    detail = client.get(f"/api/repos/{rid}").json()
+    assert detail["last_version"] == "v0.8.4"
+    assert detail["latest_release"]["version"] == "v0.8.4"
+    # 无发布时间的旧 tag 排在带发布时间的版本之后
+    seed_release(client, rid, "0.22.8", published_at=None, audit_status=None, is_baseline=True)
+    listed = client.get(f"/api/repos/{rid}/versions").json()["items"]
+    assert [item["version"] for item in listed] == ["v0.8.4", "v0.8.3", "v0.8.2", "0.22.8"]
+    assert client.get(f"/api/repos/{rid}").json()["latest_release"]["version"] == "v0.8.4"
+
+    # 新版本号 v0.9.0 语义上小于旧 tag 0.22.8，但发布时间更新，仍应被增量发现
+    fake.releases = fake.releases + [
+        _release("v0.9.0", "new", published="2026-12-20T10:00:00Z"),
+    ]
+    fake.git_tags = fake.git_tags + ["v0.9.0"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    runs = _runs(client)
+    assert runs[-1].status == "success"
+    assert json.loads(runs[-1].meta_json)["created_versions"] == ["v0.9.0"]
+    with client.app.state.runtime.session() as db:
+        assert {r.version for r in db.query(Release).all()} == {
+            "v0.8.2",
+            "v0.8.3",
+            "v0.8.4",
+            "v0.9.0",
+            "0.22.8",
+        }
+        assert db.get(Repo, rid).last_version == "v0.9.0"
+    detail = client.get(f"/api/repos/{rid}").json()
+    assert detail["latest_release"]["version"] == "v0.9.0"
+    listed = client.get(f"/api/repos/{rid}/versions").json()["items"]
+    assert [item["version"] for item in listed] == [
+        "v0.9.0",
+        "v0.8.4",
+        "v0.8.3",
+        "v0.8.2",
+        "0.22.8",
+    ]
 
 
 def test_fetch_no_stable_and_empty_notes(app_factory) -> None:

@@ -81,7 +81,11 @@ def latest_release(db: Session, repo_id: int) -> Release | None:
         db.execute(
             select(Release)
             .where(Release.repo_id == repo_id)
-            .order_by(func.coalesce(Release.published_at, Release.fetched_at).desc(), Release.id.desc())
+            .order_by(
+                Release.published_at.is_(None).asc(),
+                Release.published_at.desc(),
+                Release.id.desc(),
+            )
             .limit(1)
         )
         .scalars()

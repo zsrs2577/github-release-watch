@@ -518,7 +518,11 @@ def list_repo_versions(
         or 0
     )
     rows = db.execute(
-        base.order_by(func.coalesce(Release.published_at, Release.fetched_at).desc(), Release.id.desc())
+        base.order_by(
+            Release.published_at.is_(None).asc(),
+            Release.published_at.desc(),
+            Release.id.desc(),
+        )
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
