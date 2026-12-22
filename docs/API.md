@@ -255,7 +255,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 指向所属分组，默认是系统分组「未分组」；`sort_order` 为分组内排序值（升序，列表按 `sort_order, id` 返回）；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址；`icon_source_type` 为 `upload|url|website|library`（旧数据或未设置图标时为 `null`），`icon_source_url` 为原图片链接/官网地址/图标库图标链接；`homepage_url` 为仓库官网地址。
+`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`，`last_version`/`latest_release` 以**发布时间优先**判断最近版本（无发布时间的条目排在带发布时间的版本之后，兼容仓库版本号规则重置，如旧 `0.22.x` 与当前 `v0.8.x` 并存）。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 指向所属分组，默认是系统分组「未分组」；`sort_order` 为分组内排序值（升序，列表按 `sort_order, id` 返回）；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址；`icon_source_type` 为 `upload|url|website|library`（旧数据或未设置图标时为 `null`），`icon_source_url` 为原图片链接/官网地址/图标库图标链接；`homepage_url` 为仓库官网地址。
 
 ### RepoDetail
 
@@ -362,7 +362,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`audit` 可为 `null`（未审核）；排序 `COALESCE(published_at, fetched_at) DESC, id DESC`。
+`audit` 可为 `null`（未审核）；排序按发布时间倒序，**无发布时间的条目排在最后**，同时间按 `id DESC`。
 
 ## 6. 版本与审核
 

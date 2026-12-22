@@ -326,7 +326,8 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 以次版本号独立于展示；每个启用仓库维护 `next_check_at`，到点入队 `fetch_repo`。
 - 调度循环每 `scheduler_poll_seconds` 秒运行：回收过期租约的 running 任务、按 `next_check_at` 入队、按当前 `fetch_concurrency` 与 `llm_concurrency` 领取任务并发执行。并发/轮询/租约/重试配置每次读取设置，修改即时生效。
-- 新仓库创建后 `next_check_at` 设为当前时间附近，首次抓取按 `baseline_entries`（仓库覆盖或全局默认）把最近版本入库并标记 `is_baseline`；之后的抓取把缺失版本入库。
+- 新仓库创建后 `next_check_at` 设为当前时间附近，首次抓取按 `baseline_entries`（仓库覆盖或全局默认）把**最近发布**的版本入库并标记 `is_baseline`（优先有发布时间的版本，避免旧版本号规则重置后选中远古 tag）；之后的抓取把缺失版本入库。
+- 版本号规则重置兼容：仓库已有带发布时间的版本时，增量发现以发布时间为主（发布时间更新的版本即使语义版本更小也入库；无发布时间的旧 tag 不再参与增量发现），避免旧 `0.22.x` 压过当前 `v0.8.x`；`last_version`、`latest_release` 与版本时间线均按发布时间优先、无发布时间条目置后。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。
 - 失败任务按 `job_max_attempts` 重试（退避），最终失败写入 run error 与仓库 `last_error`。任务租约 10 分钟，重启后回收过期的 running 任务。
 - 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。

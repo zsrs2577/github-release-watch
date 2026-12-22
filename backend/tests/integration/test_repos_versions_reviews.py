@@ -597,8 +597,9 @@ def test_repo_detail_and_stats(client, settings) -> None:
         "no_audit": 2,
     }
     assert body["pending_reviews"] == 2
-    assert body["latest_release"]["version"] == "v1.5.0-rc.1"  # published_at 为空时按 fetched_at
-    assert body["latest_release"]["is_prerelease"] is True
+    # 无发布时间的 tag 排在带发布时间的版本之后，避免旧 tag 抢占“最近版本”
+    assert body["latest_release"]["version"] == "v1.4.0"
+    assert body["latest_release"]["is_prerelease"] is False
     assert len(body["recent_runs"]) == 1
     assert body["recent_runs"][0]["route"] == "api+git"
     assert body["recent_runs"][0]["meta"] == {"llm_auto_audit": False}
