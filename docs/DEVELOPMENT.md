@@ -208,8 +208,20 @@ curl http://127.0.0.1:8000/healthz
 
 - 唯一活跃开发分支：`dev-dev`（仅本地）；每个提交同步四处版本号：`VERSION.md`、`backend/pyproject.toml`、`backend/uv.lock`、`frontend/package.json`；提交信息末尾带 `(vX.Y.Z)`；只 `git add` 本次改动文件，禁止 `git add -A` / `git add .`。
 - `dev`：只承载 `dev-dev` 的合并与版本提升（`X.Y.0`）；`main`：里程碑（`X.0.0`）。
-- 推送 `main`/`dev` 须经用户确认；`dev-dev` 不上云。CI 由远端 `dev`/`main`/tag 的推送触发。
+- 推送 `dev`/`main`、触发并等待 CI、拉取 CI 镜像替换本地测试容器为固定工作流（8.3），已获长期授权，不再逐次询问确认；`dev-dev` 不上云。CI 由远端 `dev`/`main`/tag 的推送触发。
 - 提交前检查：`uv run pytest`、前端 type-check/build、版本回归测试；确认无 `.env`、密钥、临时数据进入暂存区。
+
+### 8.3 固定发布工作流（已获长期授权）
+
+用户已明确授权：后续推送 GitHub 仓库、触发/等待 CI/CD、拉取镜像并替换本地测试容器，均**不需要再逐次向用户确认**。实现完成且以下检查通过后直接执行：
+
+1. 后端 `uv run pytest`、前端 `npm run type-check && npm run build`、版本回归测试通过；只 `git add` 本次相关文件。
+2. 在 `dev-dev` 提交功能（带版本号）；合并 `dev-dev` 到 `dev` 并提升 `X.Y.0` 版本；同步 `VERSION.md`、`pyproject.toml`、`uv.lock`、`package.json`/`package-lock.json`。
+3. 直接 `git push origin dev`（必要时按环境使用可用网络/代理），触发 GitHub Actions；轮询 CI 到完成，确认后端/前端/镜像/冒烟作业成功且 annotations 为 0。
+4. 记录 CI run id 与 GHCR 镜像 digest，更新 `temp/container-test` 的镜像标签并拉取新镜像、`docker compose up -d`，验证 `/healthz`、迁移、页面/接口与日志。
+5. 将发布验证记录写入 `VERSION.md`，同步 `dev-dev` 并本地提交 `X.Y.1`（`dev-dev` 不推送）。
+
+约束不变：不推送 `dev-dev`；不跳过测试；CI 失败或镜像未就绪时不得替换容器；密钥、TOTP、密码不进入日志、提交和回复。
 
 ## 9. 常见问题
 

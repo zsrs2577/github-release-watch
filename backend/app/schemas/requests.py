@@ -69,6 +69,12 @@ class RepoGroupOrderRequest(BaseModel):
     group_ids: list[int] = Field(min_length=1, max_length=500)
 
 
+class RepoMoveRequest(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+    direction: Literal["up", "down"]
+
+
 class IconResolveRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 

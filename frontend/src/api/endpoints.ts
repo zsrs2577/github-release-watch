@@ -110,6 +110,12 @@ export const reposApi = {
   check: (id: number) =>
     apiRequest<EnqueueResponse>(`/api/repos/${id}/check`, { method: 'POST' }),
 
+  move: (id: number, direction: 'up' | 'down') =>
+    apiRequest<{ moved: boolean; repo_id: number; position: number }>(`/api/repos/${id}/move`, {
+      method: 'POST',
+      body: { direction },
+    }),
+
   backfill: (id: number) =>
     apiRequest<EnqueueResponse>(`/api/repos/${id}/backfill`, { method: 'POST' }),
 

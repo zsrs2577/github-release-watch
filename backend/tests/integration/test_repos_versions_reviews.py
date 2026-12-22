@@ -303,6 +303,70 @@ def test_repo_icon_import_serve_and_clear(client, settings) -> None:
     assert client.get("/api/repos/9999/icon").status_code == 404
 
 
+def test_repo_move_order_within_group(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    default_group = client.get("/api/repo-groups").json()["items"][0]
+    assert default_group["is_system"] is True
+    group = client.post("/api/repo-groups", headers=headers, json={"name": "排序测试"}).json()
+    gid = group["id"]
+    a = create_repo(client, headers, url="https://github.com/acme/order-a", group_id=gid)
+    b = create_repo(client, headers, url="https://github.com/acme/order-b", group_id=gid)
+    c = create_repo(client, headers, url="https://github.com/acme/order-c", group_id=gid)
+
+    def group_ids(group_id: int) -> list[int]:
+        items = client.get("/api/repos").json()["items"]
+        return [item["id"] for item in items if item["group_id"] == group_id]
+
+    assert group_ids(gid) == [a["id"], b["id"], c["id"]]
+    moved = client.post(
+        f"/api/repos/{c['id']}/move", headers=headers, json={"direction": "up"}
+    )
+    assert moved.status_code == 200 and moved.json()["moved"] is True
+    assert moved.json()["position"] == 2
+    assert group_ids(gid) == [a["id"], c["id"], b["id"]]
+    client.post(f"/api/repos/{c['id']}/move", headers=headers, json={"direction": "up"})
+    assert group_ids(gid) == [c["id"], a["id"], b["id"]]
+    blocked = client.post(
+        f"/api/repos/{c['id']}/move", headers=headers, json={"direction": "up"}
+    )
+    assert blocked.status_code == 200 and blocked.json()["moved"] is False
+    assert group_ids(gid) == [c["id"], a["id"], b["id"]]
+    for expected in ([a["id"], c["id"], b["id"]], [a["id"], b["id"], c["id"]]):
+        client.post(f"/api/repos/{c['id']}/move", headers=headers, json={"direction": "down"})
+        assert group_ids(gid) == expected
+    bottom = client.post(
+        f"/api/repos/{c['id']}/move", headers=headers, json={"direction": "down"}
+    )
+    assert bottom.status_code == 200 and bottom.json()["moved"] is False
+    assert client.post(
+        f"/api/repos/{a['id']}/move", headers=headers, json={"direction": "left"}
+    ).status_code == 422
+
+    d = create_repo(client, headers, url="https://github.com/acme/order-d")
+    assert group_ids(default_group["id"]) == [d["id"]]
+    assert client.post(
+        f"/api/repos/{d['id']}/move", headers=headers, json={"direction": "up"}
+    ).json()["moved"] is False
+    # 编辑仓库换分组时追加到目标分组末尾
+    patched = client.patch(
+        f"/api/repos/{a['id']}", headers=headers, json={"group_id": default_group["id"]}
+    )
+    assert patched.status_code == 200
+    assert group_ids(default_group["id"]) == [d["id"], a["id"]]
+    assert group_ids(gid) == [b["id"], c["id"]]
+    client.post(f"/api/repos/{a['id']}/move", headers=headers, json={"direction": "up"})
+    assert group_ids(default_group["id"]) == [a["id"], d["id"]]
+
+    # 删除分组：组内仓库按原顺序追加到未分组末尾
+    assert client.delete(f"/api/repo-groups/{gid}", headers=headers).status_code == 204
+    assert group_ids(default_group["id"]) == [a["id"], d["id"], b["id"], c["id"]]
+    logs = client.get("/api/audit-log", params={"action": "repo.move"}).json()
+    assert logs["total"] >= 5
+    assert client.post(
+        "/api/repos/9999/move", headers=headers, json={"direction": "up"}
+    ).status_code == 404
+
+
 def test_icon_resolve_sources_library_and_homepage(app_factory) -> None:
     png = _png_bytes()
     png_blue = _png_bytes(color=(30, 80, 220, 255))
