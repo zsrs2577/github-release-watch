@@ -140,7 +140,13 @@ onBeforeUnmount(() => {
             type="password"
             show-password-on="click"
             placeholder="请输入管理员密码"
-            autocomplete="current-password"
+            :input-props="{
+              id: 'login-password',
+              name: 'password',
+              autocomplete: 'current-password',
+              autocapitalize: 'off',
+              spellcheck: false,
+            }"
             :disabled="submitting"
             @keyup.enter="handleSubmit"
           >
@@ -154,8 +160,16 @@ onBeforeUnmount(() => {
             :value="form.totp"
             placeholder="认证器 App 中的 6 位验证码"
             maxlength="6"
-            inputmode="numeric"
-            autocomplete="one-time-code"
+            :input-props="{
+              id: 'login-totp',
+              name: 'totp',
+              autocomplete: 'one-time-code',
+              inputmode: 'numeric',
+              pattern: '[0-9]*',
+              autocapitalize: 'off',
+              spellcheck: false,
+              'aria-label': 'TOTP verification code',
+            }"
             :disabled="submitting"
             @update:value="handleTotpInput"
             @keyup.enter="handleSubmit"
