@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.24.0**（dev 分支，0.24.0 开发线起点）
+当前版本：**0.24.1**（dev-dev 分支，0.24.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -32,7 +32,7 @@
 > Bitwarden 自动填充，`0.20.2` 仓库卡片图标移到仓库名与 `owner/repo` 左侧，`0.21.2` SVG 图标
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
-> 风险标记、置信度只衡量审核忠实度；`dev-dev` 从 `0.24.1` 继续本地步进（不推送）。
+> 风险标记、置信度只衡量审核忠实度；`dev-dev` 从 `0.24.2` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -113,6 +113,17 @@
 ## 版本变更记录
 
 ### 0.24.x（当前开发线）
+
+- **0.24.1**（dev-dev）：**0.24.0 发布验证与置信度说明补充**。
+
+  · `dev` 0.24.0 已推送；GitHub Actions 运行 `51028455544` 成功；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.24.0` digest 为
+    `sha256:c2201fa0a29d9acef54f41ea7c012b486584adeafb45ec5908742fb646dde8a1`；
+  · 部署后验证：`/healthz` 返回 0.24.0，容器 healthy，日志 0 错误；容器内实测
+    `_auto_approve_eligible(high_risk=True, confidence=high)` 为 True，medium 为 False；
+    `PROMPT_VERSION=audit_v3`、`SCHEMA_VERSION=audit_schema_v3`；
+  · dev-dev 补充设置页置信度说明与置信度标签 tooltip：confidence 只表示审核结果对原文的忠实度，
+    项目风险标记不参与自动通过；版本 0.24.1（本轮未重新部署，线上仍为 0.24.0）。
 
 - **0.24.0**（dev）：**结束 0.23.x 开发线，合并 dev-dev 并进入 0.24.0**。
 
