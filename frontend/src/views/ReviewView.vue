@@ -34,15 +34,15 @@ const router = useRouter()
 const repos = ref<RepoSummary[]>([])
 const items = ref<ReviewItem[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
+const page = ref(resolveInitialPage())
+const pageSize = ref(resolveInitialPageSize())
 const loading = ref(true)
 const error = ref('')
 
 const statusFilter = ref<ReviewFilterStatus>(resolveInitialStatus())
 const repoFilter = ref<number>(resolveInitialRepoId())
-const qInput = ref('')
-const appliedQ = ref('')
+const qInput = ref(resolveInitialQ())
+const appliedQ = ref(resolveInitialQ())
 
 const selectedIds = ref<number[]>([])
 const batchRunning = ref<BulkAction | null>(null)
@@ -80,6 +80,33 @@ function resolveInitialRepoId(): number {
   return 0
 }
 
+function resolveInitialPage(): number {
+  const raw = route.query.page
+  if (typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0) return Number(raw)
+  return 1
+}
+
+function resolveInitialPageSize(): number {
+  const raw = route.query.page_size
+  if (raw === '10' || raw === '20' || raw === '50') return Number(raw)
+  return 20
+}
+
+function resolveInitialQ(): string {
+  const raw = route.query.q
+  return typeof raw === 'string' ? raw : ''
+}
+
+function syncQuery(): void {
+  const query: Record<string, string> = {}
+  if (statusFilter.value !== 'pending') query.status = statusFilter.value
+  if (repoFilter.value > 0) query.repo_id = String(repoFilter.value)
+  if (appliedQ.value) query.q = appliedQ.value
+  if (page.value > 1) query.page = String(page.value)
+  if (pageSize.value !== 20) query.page_size = String(pageSize.value)
+  void router.replace({ name: 'review', query })
+}
+
 function summaryOf(item: ReviewItem): string {
   const source = item.final_md || item.draft_md
   if (!source) return item.error ? '（无草稿内容，请查看失败原因）' : '（暂无草稿或定稿内容）'
@@ -98,6 +125,7 @@ async function loadRepos(): Promise<void> {
 async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   error.value = ''
+  const requestedPage = page.value
   try {
     const response = await reviewsApi.list({
       page: page.value,
@@ -113,6 +141,7 @@ async function load(silent = false): Promise<void> {
       page.value = Math.max(1, Math.ceil(response.total / pageSize.value))
       await load(true)
     }
+    if (page.value !== requestedPage) syncQuery()
   } catch (caught) {
     error.value = errorText(caught)
   } finally {
@@ -125,6 +154,7 @@ function applyFilters(): void {
   page.value = 1
   selectedIds.value = []
   batchFailures.value = null
+  syncQuery()
   void load()
 }
 
@@ -134,6 +164,7 @@ function clearSearch(): void {
   appliedQ.value = ''
   page.value = 1
   selectedIds.value = []
+  syncQuery()
   void load()
 }
 
@@ -142,6 +173,7 @@ function handleStatusChange(value: ReviewFilterStatus): void {
   page.value = 1
   selectedIds.value = []
   batchFailures.value = null
+  syncQuery()
   void load()
 }
 
@@ -150,12 +182,14 @@ function handleRepoChange(value: number): void {
   page.value = 1
   selectedIds.value = []
   batchFailures.value = null
+  syncQuery()
   void load()
 }
 
 function handlePageChange(nextPage: number): void {
   page.value = nextPage
   selectedIds.value = []
+  syncQuery()
   void load()
 }
 
@@ -163,6 +197,7 @@ function handlePageSizeChange(nextSize: number): void {
   pageSize.value = nextSize
   page.value = 1
   selectedIds.value = []
+  syncQuery()
   void load()
 }
 

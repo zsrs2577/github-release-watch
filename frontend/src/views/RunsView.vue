@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NSelect, NSpin } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import RunTable from '../components/RunTable.vue'
@@ -10,29 +11,61 @@ import { errorText } from '../utils/feedback'
 import { formatNumber } from '../utils/format'
 
 const repos = ref<RepoSummary[]>([])
+const route = useRoute()
+const router = useRouter()
+
+function queryText(key: string): string {
+  const raw = route.query[key]
+  return typeof raw === 'string' ? raw : ''
+}
+
+function queryNumber(key: string, fallback: number): number {
+  const raw = queryText(key)
+  if (/^\d+$/.test(raw) && Number(raw) > 0) return Number(raw)
+  return fallback
+}
+
+const initialStatus = queryText('status')
+const initialTrigger = queryText('trigger')
+
 const runs = ref<Run[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
+const page = ref(queryNumber('page', 1))
+const pageSize = ref([10, 20, 50].includes(queryNumber('page_size', 20)) ? queryNumber('page_size', 20) : 20)
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
 
 const auditJobs = ref<AuditJob[]>([])
 const auditJobsTotal = ref(0)
-const auditJobsPage = ref(1)
+const auditJobsPage = ref(queryNumber('audit_page', 1))
 const auditJobsPageSize = 10
 const auditJobsLoading = ref(false)
 const auditJobsError = ref('')
 
-const repoFilter = ref(0)
-const statusFilter = ref<RunStatus | ''>('')
-const triggerFilter = ref<RunTrigger | ''>('')
+const repoFilter = ref(queryNumber('repo_id', 0))
+const statusFilter = ref<RunStatus | ''>(
+  ['success', 'partial', 'error', 'unchanged'].includes(initialStatus) ? (initialStatus as RunStatus) : '',
+)
+const triggerFilter = ref<RunTrigger | ''>(
+  ['schedule', 'manual', 'backfill'].includes(initialTrigger) ? (initialTrigger as RunTrigger) : '',
+)
 
 const repoOptions = computed(() => [
   { label: '全部仓库', value: 0 },
   ...repos.value.map((repo) => ({ label: repo.name, value: repo.id })),
 ])
+
+function syncQuery(): void {
+  const query: Record<string, string> = {}
+  if (repoFilter.value > 0) query.repo_id = String(repoFilter.value)
+  if (statusFilter.value) query.status = statusFilter.value
+  if (triggerFilter.value) query.trigger = triggerFilter.value
+  if (page.value > 1) query.page = String(page.value)
+  if (pageSize.value !== 20) query.page_size = String(pageSize.value)
+  if (auditJobsPage.value > 1) query.audit_page = String(auditJobsPage.value)
+  void router.replace({ name: 'runs', query })
+}
 
 const statusOptions = [
   { label: '全部状态', value: '' },
@@ -62,6 +95,7 @@ async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   if (silent) refreshing.value = true
   error.value = ''
+  const requestedPage = page.value
   try {
     const response = await runsApi.list({
       page: page.value,
@@ -76,6 +110,7 @@ async function load(silent = false): Promise<void> {
       page.value = Math.max(1, Math.ceil(response.total / pageSize.value))
       await load(true)
     }
+    if (page.value !== requestedPage) syncQuery()
   } catch (caught) {
     error.value = errorText(caught)
   } finally {
@@ -87,6 +122,7 @@ async function load(silent = false): Promise<void> {
 async function loadAuditJobs(silent = false): Promise<void> {
   if (!silent) auditJobsLoading.value = true
   auditJobsError.value = ''
+  const requestedPage = auditJobsPage.value
   try {
     const response = await auditJobsApi.list({
       page: auditJobsPage.value,
@@ -99,6 +135,7 @@ async function loadAuditJobs(silent = false): Promise<void> {
       auditJobsPage.value = Math.max(1, Math.ceil(response.total / auditJobsPageSize))
       await loadAuditJobs(true)
     }
+    if (auditJobsPage.value !== requestedPage) syncQuery()
   } catch (caught) {
     auditJobsError.value = errorText(caught)
     auditJobs.value = []
@@ -115,17 +152,20 @@ function refreshAll(): void {
 
 function handleAuditJobsPageChange(nextPage: number): void {
   auditJobsPage.value = nextPage
+  syncQuery()
   void loadAuditJobs()
 }
 
 function handlePageChange(nextPage: number): void {
   page.value = nextPage
+  syncQuery()
   void load()
 }
 
 function handlePageSizeChange(nextSize: number): void {
   pageSize.value = nextSize
   page.value = 1
+  syncQuery()
   void load()
 }
 
@@ -137,11 +177,13 @@ function resetFilters(): void {
 
 watch([repoFilter, statusFilter, triggerFilter], () => {
   page.value = 1
+  syncQuery()
   void load()
 })
 
 watch(repoFilter, () => {
   auditJobsPage.value = 1
+  syncQuery()
   void loadAuditJobs()
 })
 

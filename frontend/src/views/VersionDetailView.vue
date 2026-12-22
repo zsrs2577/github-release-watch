@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { onBeforeRouteLeave, useRoute, type RouteLocationRaw } from 'vue-router'
+import { onBeforeRouteLeave, useRoute, useRouter, type RouteLocationRaw } from 'vue-router'
 import {
   NAlert,
   NButton,
@@ -25,8 +25,10 @@ import type { ApprovePayload, AuditJob, ReleaseDetail, RejectPayload } from '../
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatCost, formatDateTime, formatNumber } from '../utils/format'
 import { auditJobStatusLabels, bodySourceLabel } from '../utils/labels'
+import { goBackOr } from '../utils/navigation'
 
 const route = useRoute()
+const router = useRouter()
 const versionId = computed(() => Number(route.params.id))
 
 const detail = ref<ReleaseDetail | null>(null)
@@ -72,11 +74,11 @@ const draftDirty = computed(() => draftEditing.value && draftDraft.value !== (au
 const finalDirty = computed(() => finalEditing.value && finalDraft.value !== (audit.value?.final_md ?? ''))
 const hasUnsavedEdits = computed(() => draftDirty.value || finalDirty.value)
 
-const backTarget = computed<RouteLocationRaw>(() =>
-  detail.value
-    ? { name: 'repo-detail', params: { id: detail.value.repo.id } }
-    : { name: 'review' },
-)
+const backTarget: RouteLocationRaw = { name: 'review' }
+
+function goBack(): void {
+  goBackOr(router, backTarget)
+}
 
 function applyDetail(updated: ReleaseDetail, options: { resetDraftEditor?: boolean; resetFinalEditor?: boolean } = {}): void {
   detail.value = updated
@@ -367,7 +369,7 @@ onMounted(() => {
       :title="detail ? `${detail.version}` : '版本详情'"
       :description="detail ? `${detail.repo.name} · ${detail.repo.owner}/${detail.repo.repo}` : '查看原文与中文草稿/定稿对照，编辑定稿并完成审核。'"
       :back-to="backTarget"
-      :back-label="detail ? '返回仓库' : '返回待审队列'"
+      back-label="返回待审队列"
     >
       <template v-if="detail" #actions>
         <n-button
@@ -399,7 +401,7 @@ onMounted(() => {
     <div v-else-if="error && !detail" class="empty-card">
       <n-empty :description="notFound ? '版本不存在或已被删除' : `加载版本详情失败：${error}`">
         <template #extra>
-          <n-button @click="$router.push(backTarget)">返回</n-button>
+          <n-button @click="goBack">返回</n-button>
           <n-button v-if="!notFound" type="primary" @click="loadDetail()">重试</n-button>
         </template>
       </n-empty>

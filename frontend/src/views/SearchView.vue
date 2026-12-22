@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   NAlert,
   NButton,
@@ -27,16 +28,40 @@ interface SearchBase {
 }
 
 const repos = ref<RepoSummary[]>([])
-const qInput = ref('')
-const repoFilter = ref(0)
-const dateFrom = ref<string | null>(null)
-const dateTo = ref<string | null>(null)
+const route = useRoute()
+const router = useRouter()
 
-const lastQuery = ref<SearchBase | null>(null)
+function queryText(key: string): string {
+  const raw = route.query[key]
+  return typeof raw === 'string' ? raw : ''
+}
+
+function queryNumber(key: string, fallback: number): number {
+  const raw = queryText(key)
+  if (/^\d+$/.test(raw) && Number(raw) > 0) return Number(raw)
+  return fallback
+}
+
+const initialQ = queryText('q').trim()
+const initialBase: SearchBase | null = initialQ
+  ? {
+      q: initialQ,
+      repo_id: queryNumber('repo_id', 0) || undefined,
+      date_from: queryText('date_from') || undefined,
+      date_to: queryText('date_to') || undefined,
+    }
+  : null
+
+const qInput = ref(initialBase?.q ?? '')
+const repoFilter = ref(initialBase?.repo_id ?? 0)
+const dateFrom = ref<string | null>(initialBase?.date_from ?? null)
+const dateTo = ref<string | null>(initialBase?.date_to ?? null)
+
+const lastQuery = ref<SearchBase | null>(initialBase)
 const items = ref<SearchItem[]>([])
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
+const page = ref(queryNumber('page', 1))
+const pageSize = ref([10, 20, 50].includes(queryNumber('page_size', 20)) ? queryNumber('page_size', 20) : 20)
 const loading = ref(false)
 const error = ref('')
 
@@ -90,6 +115,21 @@ function resetFilters(): void {
   total.value = 0
   page.value = 1
   error.value = ''
+  syncQuery()
+}
+
+function syncQuery(): void {
+  const base = lastQuery.value
+  const query: Record<string, string> = {}
+  if (base) {
+    query.q = base.q
+    if (base.repo_id) query.repo_id = String(base.repo_id)
+    if (base.date_from) query.date_from = base.date_from
+    if (base.date_to) query.date_to = base.date_to
+    if (page.value > 1) query.page = String(page.value)
+    if (pageSize.value !== 20) query.page_size = String(pageSize.value)
+  }
+  void router.replace({ name: 'search', query })
 }
 
 async function executeSearch(pageArg: number): Promise<void> {
@@ -140,23 +180,30 @@ function handleSubmit(): void {
     date_to: dateTo.value || undefined,
   }
   page.value = 1
+  syncQuery()
   void executeSearch(1)
 }
 
-function handlePageChange(nextPage: number): void {
+async function handlePageChange(nextPage: number): Promise<void> {
   if (!lastQuery.value) return
-  void executeSearch(nextPage)
+  await executeSearch(nextPage)
+  syncQuery()
 }
 
-function handlePageSizeChange(nextSize: number): void {
+async function handlePageSizeChange(nextSize: number): Promise<void> {
   pageSize.value = nextSize
   if (!lastQuery.value) return
   page.value = 1
-  void executeSearch(1)
+  await executeSearch(1)
+  syncQuery()
 }
 
-onMounted(() => {
-  void loadRepos()
+onMounted(async () => {
+  await loadRepos()
+  if (lastQuery.value) {
+    await executeSearch(page.value)
+    syncQuery()
+  }
 })
 </script>
 

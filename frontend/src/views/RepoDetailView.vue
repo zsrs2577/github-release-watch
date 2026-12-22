@@ -23,6 +23,7 @@ import type { RepoDetail, VersionFilterStatus, VersionListItem } from '../api/ty
 import { useNow } from '../composables/useNow'
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess } from '../utils/feedback'
 import { formatDateTime, formatNumber, formatRelative } from '../utils/format'
+import { goBackOr } from '../utils/navigation'
 import {
   bodySourceLabel,
   channelLabels,
@@ -37,6 +38,40 @@ const now = useNow(30_000)
 
 const repoId = computed(() => Number(route.params.id))
 
+function resolveInitialVersionStatus(): VersionFilterStatus {
+  const raw = route.query.status
+  if (typeof raw === 'string' && versionFilterOptions.some((option) => option.value === raw)) {
+    return raw as VersionFilterStatus
+  }
+  return 'all'
+}
+
+function resolveInitialVersionPage(): number {
+  const raw = route.query.page
+  if (typeof raw === 'string' && /^\d+$/.test(raw) && Number(raw) > 0) return Number(raw)
+  return 1
+}
+
+function resolveInitialVersionPageSize(): number {
+  const raw = route.query.page_size
+  if (raw === '10' || raw === '20' || raw === '50') return Number(raw)
+  return 20
+}
+
+function resolveInitialVersionQ(): string {
+  const raw = route.query.q
+  return typeof raw === 'string' ? raw : ''
+}
+
+function syncVersionQuery(): void {
+  const query: Record<string, string> = {}
+  if (statusFilter.value !== 'all') query.status = statusFilter.value
+  if (appliedQ.value) query.q = appliedQ.value
+  if (page.value > 1) query.page = String(page.value)
+  if (pageSize.value !== 20) query.page_size = String(pageSize.value)
+  void router.replace({ name: 'repo-detail', params: { id: repoId.value }, query })
+}
+
 const repo = ref<RepoDetail | null>(null)
 const loading = ref(true)
 const refreshing = ref(false)
@@ -47,11 +82,11 @@ const versions = ref<VersionListItem[]>([])
 const versionsLoading = ref(true)
 const versionsError = ref('')
 const total = ref(0)
-const page = ref(1)
-const pageSize = ref(20)
-const statusFilter = ref<VersionFilterStatus>('all')
-const qInput = ref('')
-const appliedQ = ref('')
+const page = ref(resolveInitialVersionPage())
+const pageSize = ref(resolveInitialVersionPageSize())
+const statusFilter = ref<VersionFilterStatus>(resolveInitialVersionStatus())
+const qInput = ref(resolveInitialVersionQ())
+const appliedQ = ref(resolveInitialVersionQ())
 
 const checking = ref(false)
 const backfilling = ref(false)
@@ -93,6 +128,7 @@ async function loadVersions(silent = false): Promise<void> {
   }
   if (!silent) versionsLoading.value = true
   versionsError.value = ''
+  const requestedPage = page.value
   try {
     const response = await reposApi.versions(id, {
       page: page.value,
@@ -107,6 +143,7 @@ async function loadVersions(silent = false): Promise<void> {
       page.value = Math.max(1, Math.ceil(response.total / pageSize.value))
       await loadVersions(true)
     }
+    if (page.value !== requestedPage) syncVersionQuery()
   } catch (caught) {
     if (id !== repoId.value) return
     versionsError.value = errorText(caught)
@@ -118,6 +155,7 @@ async function loadVersions(silent = false): Promise<void> {
 function applyFilters(): void {
   appliedQ.value = qInput.value.trim()
   page.value = 1
+  syncVersionQuery()
   void loadVersions()
 }
 
@@ -125,23 +163,27 @@ function clearSearch(): void {
   qInput.value = ''
   appliedQ.value = ''
   page.value = 1
+  syncVersionQuery()
   void loadVersions()
 }
 
 function handleStatusChange(value: VersionFilterStatus): void {
   statusFilter.value = value
   page.value = 1
+  syncVersionQuery()
   void loadVersions()
 }
 
 function handlePageChange(nextPage: number): void {
   page.value = nextPage
+  syncVersionQuery()
   void loadVersions()
 }
 
 function handlePageSizeChange(nextSize: number): void {
   pageSize.value = nextSize
   page.value = 1
+  syncVersionQuery()
   void loadVersions()
 }
 
@@ -218,6 +260,7 @@ function reloadForRoute(): void {
   statusFilter.value = 'all'
   qInput.value = ''
   appliedQ.value = ''
+  syncVersionQuery()
   repo.value = null
   versions.value = []
   void loadDetail()
@@ -261,7 +304,7 @@ onMounted(() => {
     <div v-else-if="detailError && !repo" class="empty-card">
       <n-empty :description="notFound ? '仓库不存在或已被删除' : `加载仓库信息失败：${detailError}`">
         <template #extra>
-          <n-button @click="router.push({ name: 'repos' })">返回仓库列表</n-button>
+          <n-button @click="goBackOr(router, { name: 'repos' })">返回</n-button>
           <n-button v-if="!notFound" type="primary" @click="loadDetail()">重试</n-button>
         </template>
       </n-empty>
