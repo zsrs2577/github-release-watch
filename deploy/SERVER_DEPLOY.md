@@ -194,6 +194,12 @@ docker compose exec app cat /data/master.key
 openssl rand -base64 32
 ```
 
+在 `compose.yml` 的 `environment` 中增加：
+
+```yaml
+      APP_MASTER_KEY: ${APP_MASTER_KEY}
+```
+
 > 已经运行过并产生加密数据后，不要随意更换主密钥；否则旧密文会解不开。
 
 ---
