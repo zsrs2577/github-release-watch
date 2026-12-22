@@ -303,6 +303,35 @@ def test_repo_icon_import_serve_and_clear(client, settings) -> None:
     assert client.get("/api/repos/9999/icon").status_code == 404
 
 
+def test_svg_icon_preserves_css_colors(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    svg_source = (
+        b'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">'
+        b"<style>.st1{fill:#1c9bcd}.bad{fill:url(javascript:alert(1));stroke:#fff}</style>"
+        b'<path style="fill:#f7f8f8" d="M0 0h24v24H0z"/>'
+        b'<path class="st1" d="M1 1h2v2H1z"/>'
+        b'<path class="bad" d="M2 2h2v2H2z"/>'
+        b"</svg>"
+    )
+    repo = create_repo(
+        client,
+        headers,
+        url="https://github.com/acme/svgcolors",
+        icon_data=_data_url("image/svg+xml", svg_source),
+    )
+    icon = client.get(repo["icon_url"])
+    assert icon.status_code == 200
+    content = icon.content
+    assert b'fill="#1c9bcd"' in content
+    assert b'fill="#f7f8f8"' in content
+    assert b'stroke="#fff"' in content
+    assert b"<style" not in content
+    assert b"class=" not in content
+    assert b"style=" not in content
+    assert b"javascript:" not in content.lower()
+    assert b"url(" not in content.lower()
+
+
 def test_repo_move_order_within_group(client, settings) -> None:
     headers = auth_headers(login(client, settings))
     default_group = client.get("/api/repo-groups").json()["items"][0]

@@ -269,6 +269,135 @@ _SVG_ALLOWED_TAGS = {
     "mask",
 }
 
+_SVG_STYLE_PROPS = {
+    "fill",
+    "fill-opacity",
+    "fill-rule",
+    "stroke",
+    "stroke-opacity",
+    "stroke-width",
+    "stroke-linecap",
+    "stroke-linejoin",
+    "stroke-miterlimit",
+    "stroke-dasharray",
+    "stroke-dashoffset",
+    "opacity",
+    "color",
+    "stop-color",
+    "stop-opacity",
+    "clip-rule",
+    "color-interpolation",
+    "color-interpolation-filters",
+    "display",
+    "visibility",
+    "vector-effect",
+    "paint-order",
+    "font-family",
+    "font-size",
+    "font-weight",
+    "text-anchor",
+    "dominant-baseline",
+}
+_CSS_COMMENT_RE = re.compile(r"/\*.*?\*/", re.S)
+_CSS_RULE_RE = re.compile(r"([^{}]+)\{([^{}]*)\}")
+_CSS_SELECTOR_RE = re.compile(r"([A-Za-z][\w-]*)?((?:\.[A-Za-z_][\w-]*)+)?")
+
+
+def _safe_style_value(value: str) -> str | None:
+    text = value.strip()
+    if not text or len(text) > 200:
+        return None
+    text = re.sub(r"\s*!important\s*$", "", text, flags=re.I).strip()
+    lowered = text.lower()
+    if any(token in lowered for token in ("javascript:", "expression(", "@import", "behavior:", "-moz-binding")):
+        return None
+    if "url(" in lowered and not re.search(r"url\(\s*#", lowered):
+        return None
+    if any(ch in text for ch in ("\\", "<", ">")):
+        return None
+    return text
+
+
+def _parse_style_declarations(text: str) -> dict[str, str]:
+    declarations: dict[str, str] = {}
+    for part in text.split(";"):
+        if ":" not in part:
+            continue
+        prop, value = part.split(":", 1)
+        prop = prop.strip().lower()
+        if prop not in _SVG_STYLE_PROPS:
+            continue
+        safe = _safe_style_value(value)
+        if safe is not None:
+            declarations[prop] = safe
+    return declarations
+
+
+def _parse_simple_selector(selector: str) -> tuple[str, str, set[str]] | None:
+    selector = selector.strip()
+    if not selector:
+        return None
+    if selector.startswith("#"):
+        ident = selector[1:]
+        if re.fullmatch(r"[A-Za-z_][\w-]*", ident):
+            return ("id", ident, set())
+        return None
+    match = _CSS_SELECTOR_RE.fullmatch(selector)
+    if not match:
+        return None
+    tag = (match.group(1) or "").lower()
+    classes = {item for item in (match.group(2) or "").split(".") if item}
+    if not tag and not classes:
+        return None
+    return ("tag", tag, classes)
+
+
+def _parse_style_rules(css: str) -> list[tuple[tuple[str, str, set[str]], dict[str, str]]]:
+    rules: list[tuple[tuple[str, str, set[str]], dict[str, str]]] = []
+    cleaned = _CSS_COMMENT_RE.sub("", css)
+    for match in _CSS_RULE_RE.finditer(cleaned):
+        declarations = _parse_style_declarations(match.group(2))
+        if not declarations:
+            continue
+        for selector in match.group(1).split(","):
+            parsed = _parse_simple_selector(selector)
+            if parsed is not None:
+                rules.append((parsed, declarations))
+    return rules
+
+
+def _selector_matches(selector: tuple[str, str, set[str]], node: Any) -> bool:
+    kind, value, classes = selector
+    if kind == "id":
+        return node.get("id") == value
+    if value and _local_name(node) != value:
+        return False
+    if classes:
+        node_classes = set((node.get("class") or "").split())
+        if not classes.issubset(node_classes):
+            return False
+    return True
+
+
+def _apply_svg_styles(root: Any) -> None:
+    """把安全的 <style> 类规则与内联 style 转成呈现属性，避免清洗后丢失颜色。"""
+
+    rules: list[tuple[tuple[str, str, set[str]], dict[str, str]]] = []
+    for node in root.iter():
+        if _local_name(node) == "style":
+            rules.extend(_parse_style_rules("".join(node.itertext())))
+    for node in root.iter():
+        if _local_name(node) == "style":
+            continue
+        for selector, declarations in rules:
+            if _selector_matches(selector, node):
+                for prop, value in declarations.items():
+                    node.set(prop, value)
+        inline = node.get("style")
+        if inline:
+            for prop, value in _parse_style_declarations(inline).items():
+                node.set(prop, value)
+
 
 def _sanitize_attr(name: str, value: str) -> bool:
     local = name.split("}", 1)[-1].lower()
@@ -306,6 +435,7 @@ def sanitize_svg(data: bytes) -> bytes:
         raise validation_error("SVG 图标解析失败") from None
     if _local_name(root) != "svg":
         raise validation_error("不是有效的 SVG 图标")
+    _apply_svg_styles(root)
     for node in list(root.iter()):
         if node is root:
             continue

@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.21.0**（dev 分支，0.21.0 开发线起点）
+当前版本：**0.21.2**（dev-dev 分支，0.21.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -30,7 +30,7 @@
 > 仓库新增官网地址与卡片跳转图标，`0.17.2` 分组与仓库卡片均用上下箭头单步排序并写入固定发布工作流，
 > `0.18.2` 修复版本号规则重置导致的最近版本/时间线错位，`0.19.2` 登录密码与 TOTP 输入框兼容
 > Bitwarden 自动填充，`0.20.2` 仓库卡片图标移到仓库名与 `owner/repo` 左侧），版本号提升至
-> `0.21.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.21.1` 继续
+> `0.21.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.21.3` 继续
 > 本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
@@ -112,6 +112,25 @@
 ## 版本变更记录
 
 ### 0.21.x（当前开发线）
+
+- **0.21.2**（dev-dev）：**修复 SVG 图标清洗丢失 CSS 颜色导致图标变黑**。
+
+  · 原因：BililiveRecorder 的 favicon SVG 使用 `<style>.st1{fill:#1c9bcd}</style>` + `class="st1"`，
+    以及内联 `style="fill:#f7f8f8"`；旧清洗直接删除 `<style>`、`class`、`style`，颜色信息丢失，
+    路径退回默认黑色；
+  · 修复：清洗前解析安全的 `<style>` 简单类/标签/ID 规则与内联 `style` 声明，将允许的呈现属性
+    （fill/stroke/opacity 等）转换为元素属性，再移除样式标签与 class/style；仍拒绝脚本、事件属性、
+    非 `#` 的 `url()`、`javascript:`、`expression()` 等危险内容；
+  · 测试：新增 SVG CSS 颜色保留与恶意 CSS 过滤回归测试；后端 185 测试通过；版本 0.21.2。
+
+- **0.21.1**（dev-dev）：**0.21.0 发布与仓库卡片图标左移验证**。
+
+  · `dev` 0.21.0 已推送；GitHub Actions 运行 `51006052201` 成功（后端、前端、镜像构建推送、smoke
+    四个作业成功，PR-only 镜像作业按预期跳过，0 annotations）；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.21.0` digest 为
+    `sha256:e5c883ad0bdd0f32bf2e6daa4530b385a5e0e1aa2cbd83c4a92765ab3a450510`；
+  · 部署后验证：`/healthz` 返回 0.21.0；仓库列表构建产物包含 `repo-card-head-main`，主样式包含同名规则；
+    图标与仓库名/`owner/repo` 位于左侧主区域，启用/待审标签保留右侧；日志 0 错误；版本 0.21.1。
 
 - **0.21.0**（dev）：**结束 0.20.x 开发线，合并 dev-dev 并进入 0.21.0**。
 
