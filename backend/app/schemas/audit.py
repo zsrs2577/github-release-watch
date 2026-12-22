@@ -1,4 +1,4 @@
-"""LLM 审核输出 schema（audit_v2：新增版本概要 summary）。"""
+"""LLM 审核输出 schema（audit_v3：置信度衡量审核结果对原文的忠实度）。"""
 
 from __future__ import annotations
 

@@ -677,8 +677,8 @@ onBeforeUnmount(() => {
       <n-card :title="reviewGroup.title" size="small" :bordered="true" class="settings-card" id="settings-review">
         <p class="settings-group-desc muted">{{ reviewGroup.description }}</p>
         <n-alert type="info" :bordered="false" class="mb-12">
-          启用后，新完成的审核会按置信度与风险条件自动通过；保存本组规则时也会立即对现有待审队列执行一次。
-          高风险版本可通过下方开关决定是否保留人工审核。
+          启用后，新完成的审核只按置信度门槛自动通过；项目自身的破坏性、安全或重大变更标记不会阻止自动通过。
+          保存本组规则时也会立即对现有待审队列执行一次。
           失败审核的自动重试也会按已知可重试错误自动执行，轮次上限设为 0 时持续重试。
           原文为空的版本不会自动通过；正文缺失版本会按设置自动重新获取，耗尽后进入失败待审队列交人工处理。
         </n-alert>

@@ -349,12 +349,6 @@ export const settingGroups: SettingGroupDef[] = [
         description: '审核置信度达到该门槛才自动通过；低于门槛的版本保留在待审队列。',
       },
       {
-        key: 'review_auto_approve_skip_high_risk',
-        label: '高风险版本保留人工审核',
-        control: 'switch',
-        description: '开启后，带 breaking / security / major 任一风险标记的版本不会自动通过；关闭则仅按置信度判断。',
-      },
-      {
         key: 'review_auto_retry_enabled',
         label: '失败审核自动重试',
         control: 'switch',
