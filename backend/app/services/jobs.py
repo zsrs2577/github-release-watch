@@ -17,6 +17,7 @@ JOB_FETCH = "fetch_repo"
 JOB_AUDIT = "audit_release"
 JOB_PACKAGES = "release_packages"
 JOB_ABOUT = "repo_about"
+JOB_ABOUT_REFRESH = "repo_about_refresh"
 ACTIVE_STATUSES = ("queued", "running")
 
 
@@ -34,6 +35,10 @@ def packages_dedupe_key(release_id: int) -> str:
 
 def about_dedupe_key(repo_id: int) -> str:
     return f"repo_about:{repo_id}"
+
+
+def about_refresh_dedupe_key(repo_id: int) -> str:
+    return f"repo_about_refresh:{repo_id}"
 
 
 def get_active_job(db: Session, kind: str, dedupe_key: str) -> Job | None:
@@ -188,6 +193,25 @@ def enqueue_about(
     return enqueue_job(db, JOB_ABOUT, payload, dedupe_key=key, priority=priority)
 
 
+def enqueue_about_refresh(
+    db: Session,
+    repo_id: int,
+    trigger: str = "schedule",
+    *,
+    priority: int | None = None,
+) -> tuple[Job, bool]:
+    """入队仓库 About 刷新任务；同一仓库活动任务最多一个。"""
+
+    if priority is None:
+        priority = {"schedule": 0, "manual": 10, "backfill": 20}.get(trigger, 0)
+    key = about_refresh_dedupe_key(repo_id)
+    payload = {"repo_id": repo_id, "trigger": trigger}
+    existing = get_active_job(db, JOB_ABOUT_REFRESH, key)
+    if existing is not None:
+        return existing, False
+    return enqueue_job(db, JOB_ABOUT_REFRESH, payload, dedupe_key=key, priority=priority)
+
+
 def count_jobs(db: Session, *, kind: str | None = None, status: str | None = None) -> int:
     from sqlalchemy import func
 
@@ -210,7 +234,9 @@ def delete_jobs_for_repo(db: Session, repo_id: int, release_ids: list[int] | Non
     """删除仓库相关抓取任务及 release 审核任务（含历史任务）。"""
 
     jobs = db.execute(
-        select(Job).where(Job.kind.in_((JOB_FETCH, JOB_AUDIT, JOB_PACKAGES, JOB_ABOUT)))
+        select(Job).where(
+            Job.kind.in_((JOB_FETCH, JOB_AUDIT, JOB_PACKAGES, JOB_ABOUT, JOB_ABOUT_REFRESH))
+        )
     ).scalars().all()
     removed = 0
     release_set = set(release_ids or [])
@@ -219,7 +245,7 @@ def delete_jobs_for_repo(db: Session, repo_id: int, release_ids: list[int] | Non
         if job.kind == JOB_FETCH and payload.get("repo_id") == repo_id:
             db.delete(job)
             removed += 1
-        elif job.kind == JOB_ABOUT and payload.get("repo_id") == repo_id:
+        elif job.kind in (JOB_ABOUT, JOB_ABOUT_REFRESH) and payload.get("repo_id") == repo_id:
             db.delete(job)
             removed += 1
         elif job.kind in (JOB_AUDIT, JOB_PACKAGES) and payload.get("release_id") in release_set:

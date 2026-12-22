@@ -1407,3 +1407,80 @@ def test_missing_body_refetch_exhausted_enters_failed_review(app_factory) -> Non
         assert db.query(Job).filter(Job.kind == "fetch_repo", Job.status.in_(("queued", "running"))).count() == 0
     failed = client.get("/api/reviews", params={"status": "failed"}).json()
     assert any(item["release_id"] == release_id for item in failed["items"])
+
+
+def test_scheduler_refreshes_stale_about_without_waiting_for_fetch(app_factory) -> None:
+    """About 每日刷新由调度器独立驱动：仓库下一抓取在 1 小时后不应阻塞 About 刷新。"""
+
+    fake = FakeGitHub(
+        releases=[_release("v1.0.0", "notes")],
+        git_tags=["v1.0.0"],
+        about={"description": "Fresh description.", "homepage": "https://example.com", "topics": ["tool"]},
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    client.put("/api/settings", headers=headers, json={"scheduler_enabled": False})
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    # 模拟已抓取过的仓库：About 超过 24 小时、下一次版本抓取在 1 小时后
+    with client.app.state.runtime.session() as db:
+        row = db.get(Repo, rid)
+        assert row is not None
+        row.last_success_at = utcnow()
+        row.next_check_at = utcnow() + timedelta(hours=1)
+        row.about_json = json.dumps({"description": "Old description."}, ensure_ascii=False)
+        row.about_fetched_at = utcnow() - timedelta(hours=25)
+        db.flush()
+    # 自动调度关闭时不应自动刷新
+    assert client.app.state.scheduler.tick(wait=True) == 0
+    # 开启调度：不应入队版本抓取，但应入队 About 刷新并刷新成功。
+    # 新入队的任务 available_at 可能略晚于本 tick 的 now，因此下一轮才会被领取执行。
+    client.put("/api/settings", headers=headers, json={"scheduler_enabled": True})
+    client.app.state.scheduler.tick(wait=True)
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+    with client.app.state.runtime.session() as db:
+        fetch_jobs = db.query(Job).filter(Job.kind == "fetch_repo").all()
+        assert fetch_jobs == []
+        about_jobs = db.query(Job).filter(Job.kind == "repo_about_refresh").all()
+        assert len(about_jobs) == 1
+        assert about_jobs[0].status == "done"
+        row = db.get(Repo, rid)
+        assert row is not None
+        data = json.loads(row.about_json or "{}")
+        assert data["description"] == "Fresh description."
+        assert row.about_fetched_at > utcnow() - timedelta(minutes=1)
+        # 仍是与版本抓取无关的 About 刷新，没有写入版本 run
+        assert db.query(Run).count() == 0
+    # 24 小时内不再重复入队
+    assert client.app.state.scheduler.tick(wait=True) == 0
+    with client.app.state.runtime.session() as db:
+        assert db.query(Job).filter(Job.kind == "repo_about_refresh").count() == 1
+
+
+def test_scheduler_about_refresh_failure_backs_off_for_a_day(app_factory) -> None:
+    fake = FakeGitHub(releases=[_release("v1.0.0", "notes")], git_tags=["v1.0.0"])
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    client.put("/api/settings", headers=headers, json={"scheduler_enabled": False, "job_max_attempts": 1})
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    with client.app.state.runtime.session() as db:
+        row = db.get(Repo, rid)
+        assert row is not None
+        row.about_fetched_at = utcnow() - timedelta(hours=25)
+        # 下一次版本抓取在 1 小时后：避免正常抓取产生 run，干扰“About 刷新失败不写 run”断言
+        row.next_check_at = utcnow() + timedelta(hours=1)
+        db.flush()
+    # About API 返回 404 → 刷新失败；当前假 GitHub 没有配置 about
+    client.put("/api/settings", headers=headers, json={"scheduler_enabled": True})
+    for _ in range(3):
+        client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        jobs_rows = db.query(Job).filter(Job.kind == "repo_about_refresh").all()
+        assert len(jobs_rows) == 1
+        assert jobs_rows[0].status == "failed"
+        # 失败后不更新 about_fetched_at，也不写版本 run
+        row = db.get(Repo, rid)
+        assert row is not None
+        assert row.about_fetched_at < utcnow() - timedelta(hours=24)
+        assert db.query(Run).count() == 0
