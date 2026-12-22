@@ -181,7 +181,7 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
     with client.app.state.runtime.session() as db:
         audit = db.query(Audit).filter(Audit.release_id == vid).first()
         assert audit.status == "draft"
-        assert audit.prompt_version == "audit_v2"
+        assert audit.prompt_version == "audit_v3"
         assert audit.model == "mock-model"
         assert audit.confidence == "high"
         assert audit.high_risk is False
@@ -204,7 +204,7 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
         assert len(calls) == 1
         assert calls[0].purpose == "audit"
         assert calls[0].release_id == vid
-        assert calls[0].prompt_version == "audit_v2"
+        assert calls[0].prompt_version == "audit_v3"
         assert calls[0].status == "success"
         assert calls[0].prompt_tokens == 120
         assert calls[0].completion_tokens == 30
@@ -306,11 +306,12 @@ def test_audit_job_auto_approves_eligible_result(app_factory) -> None:
     )
     assert response.status_code == 200, response.text
 
-    # 高风险版本即使置信度为 high 也保持待审
+    # 项目风险标记不参与自动通过：high 置信度的高风险版本也应通过。
     _enqueue_and_tick(client, v1)
     with client.app.state.runtime.session() as db:
         risky_audit = db.query(Audit).filter(Audit.release_id == v1).first()
-        assert risky_audit is not None and risky_audit.status == "draft"
+        assert risky_audit is not None and risky_audit.status == "approved"
+        assert risky_audit.final_md == risky_audit.draft_md
 
     # 无高风险的高置信度版本在任务完成时自动通过
     _enqueue_and_tick(client, v2)

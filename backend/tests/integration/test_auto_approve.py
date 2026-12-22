@@ -1,4 +1,4 @@
-"""待审自动通过：规则应用到现有队列、风险保护、置信度门槛与活动重审任务保护。"""
+"""待审自动通过：规则应用到现有队列、置信度门槛与活动重审任务保护。"""
 
 from __future__ import annotations
 
@@ -41,18 +41,17 @@ def test_auto_approve_settings_applies_to_existing_drafts(client, settings) -> N
     assert approved.final_md == approved.draft_md
     assert approved.reviewed_at is not None
     assert (approved.review_note or "").startswith("系统自动通过")
-    # 高风险保护开启、置信度门槛 high：其余草稿保持待审；failed/approved 不改写
-    assert _audit(client, risky).status == "draft"
+    # 项目风险标记不参与自动通过：high 置信度的高风险草稿也应通过。
+    assert _audit(client, risky).status == "approved"
     assert _audit(client, medium).status == "draft"
     assert _audit(client, failed).status == "failed"
     assert _audit(client, already).status == "approved"
     pending = client.get("/api/reviews?status=draft").json()
     assert clean not in {item["release_id"] for item in pending["items"]}
 
-    # 关闭高风险保护后，只新增高风险草稿通过；中置信度仍需达到门槛
+    # 旧的 skip_high_risk 键仍兼容保存，但已不再影响判断。
     response = client.put("/api/settings", headers=headers, json={"review_auto_approve_skip_high_risk": False})
     assert response.status_code == 200, response.text
-    assert _audit(client, risky).status == "approved"
     assert _audit(client, medium).status == "draft"
 
     # 门槛降到 medium 后，中置信度草稿通过

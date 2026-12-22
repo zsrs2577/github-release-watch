@@ -18,7 +18,7 @@ from ..core.logging import REDACTOR, get_logger
 from ..core.settings_specs import SETTING_SPECS
 from ..core.timeutil import local_date_str, to_iso, utcnow
 from ..db.models import Audit, Job, LlmCache, LlmCall, Release, Repo
-from ..prompts.audit_v2 import (
+from ..prompts.audit_v3 import (
     PROMPT_VERSION,
     SCHEMA_VERSION,
     SUMMARY_PROMPT_VERSION,

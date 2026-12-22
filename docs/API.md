@@ -156,7 +156,8 @@
 - 密钥键：`"llm_api_key"`、`"github_oauth_client_secret"`。非空字符串 = 写入/更新（加密存储）；`null` = 清除；省略 = 不变；空字符串视为校验错误（前端未填写时应省略该字段）。
 - 敏感键（`sensitive_keys`）任一出现（包括清除）均要求 elevate；否则 `403 ELEVATE_REQUIRED`。
 - 成功返回完整 `SettingsResponse`。修改调度/并发/LLM/GitHub/会话/限速等参数后立即生效（下一次轮询/下一次请求读取新值）。
-- 保存请求包含 `review_auto_approve_enabled`、`review_auto_approve_min_confidence`、`review_auto_approve_skip_high_risk` 任一键时，会立即按新规则扫描现有 `draft` 审核并自动通过符合条件者；存在活动审核任务的草稿会跳过，待任务完成后判断。
+- 保存请求包含 `review_auto_approve_enabled` 或 `review_auto_approve_min_confidence` 时，会立即按新规则扫描现有 `draft` 审核并自动通过符合条件者；存在活动审核任务的草稿会跳过，待任务完成后判断。
+- `review_auto_approve_skip_high_risk` 仅保留用于兼容旧客户端，已不再参与自动通过判断；项目风险标记（breaking/security/major）不会阻止自动通过。
 - 失败审核自动重试由调度器按 `review_auto_retry_enabled`（默认开启）与 `review_auto_retry_max_rounds`（默认 `0`，表示持续重试）自动执行，无需手动触发；`0` 以外为自动重新入队轮次上限。
 - 字符串键做 `strip` 后校验；URL 类键校验协议与合法性；`cookie_secure` ∈ `auto|always|never`；`timezone` 必须是有效 IANA 时区。
 
@@ -384,7 +385,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "audit": {
     "id": 3,
     "status": "draft",
-    "prompt_version": "audit_v2",
+    "prompt_version": "audit_v3",
     "model": "deepseek-chat",
     "draft_json": {"summary": "这个版本的核心概要……", "no_user_visible_changes": false, "confidence": "high", "risk": {"breaking": false, "security": false, "major": false}, "items": []},
     "draft_md": "## v1.2.0 · 2026-12-16\n\n- **功能**：...",

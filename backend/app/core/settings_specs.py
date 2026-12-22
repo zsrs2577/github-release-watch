@@ -85,6 +85,7 @@ _SPEC_LIST: list[SettingSpec] = [
     # ---------- 待审与自动通过 ----------
     _spec("review_auto_approve_enabled", "bool", False),
     _spec("review_auto_approve_min_confidence", "enum", "high", choices=("low", "medium", "high")),
+    # 兼容旧客户端/旧配置保留；高风险标记已不参与自动通过，读取后忽略。
     _spec("review_auto_approve_skip_high_risk", "bool", True),
     _spec("review_auto_retry_enabled", "bool", True),
     _spec("review_auto_retry_max_rounds", "int", 0, minimum=0, maximum=100),

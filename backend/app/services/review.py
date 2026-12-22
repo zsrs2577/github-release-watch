@@ -19,7 +19,6 @@ logger = get_logger("review")
 AUTO_APPROVE_SETTING_KEYS = (
     "review_auto_approve_enabled",
     "review_auto_approve_min_confidence",
-    "review_auto_approve_skip_high_risk",
 )
 _CONFIDENCE_RANK = {"low": 1, "medium": 2, "high": 3}
 
@@ -76,8 +75,6 @@ def _auto_approve_eligible(audit: Audit, values: dict[str, Any]) -> bool:
     min_rank = _CONFIDENCE_RANK.get(min_confidence, 3)
     if confidence_rank is None or confidence_rank < min_rank:
         return False
-    if bool(values.get("review_auto_approve_skip_high_risk", True)) and audit.high_risk:
-        return False
     return True
 
 
@@ -100,8 +97,7 @@ def maybe_auto_approve_draft(
     if guard_active_job and jobs.get_active_job(db, jobs.JOB_AUDIT, jobs.audit_dedupe_key(release.id)) is not None:
         # 重审任务活动期间旧草稿不能代表最新结果，留待任务完成后再判断。
         return False
-    risk_note = "含高风险标记（高风险保护已关闭）" if audit.high_risk else "无高风险标记"
-    note = f"系统自动通过：置信度 {audit.confidence}，{risk_note}"
+    note = f"系统自动通过：审核置信度 {audit.confidence}"
     approve_audit(db, release, audit)
     audit.review_note = note
     audit.updated_at = utcnow()

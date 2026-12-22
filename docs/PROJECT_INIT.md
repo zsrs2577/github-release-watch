@@ -244,7 +244,7 @@ github-release-watch/
 |---|---|---|
 | `review_auto_approve_enabled` | false | 启用自动通过；关闭时所有版本都需要人工处理 |
 | `review_auto_approve_min_confidence` | `high` | `low` / `medium` / `high`；审核置信度达到门槛才自动通过 |
-| `review_auto_approve_skip_high_risk` | true | 带 breaking / security / major 风险标记的版本保留人工审核；关闭后仅按置信度判断 |
+| `review_auto_approve_skip_high_risk` | true | 已废弃，仅为兼容旧客户端保留；自动通过不再受项目风险标记影响 |
 | `review_auto_retry_enabled` | true | 失败审核自动重试；只对 LLM 输出校验、上游请求失败/超时等已知可重试错误生效 |
 | `review_auto_retry_max_rounds` | 0 | 自动重新入队轮次上限；0 表示持续重试；成功后重置，手动重新审核也重置 |
 
@@ -376,7 +376,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
   1. 逐条阅读并判断，禁止用关键词过滤代替判断；
   2. 只保留用户可见的核心变更；剔除安装/下载命令、自动更新说明、致谢与 `@用户名`、Full Changelog 链接、文档导航、宣传语、中英重复段落；
   3. 输出只用中文（专有名词、参数、命令可保留原文）；
-  4. 不得编造原文没有的变更；不确定时降低 confidence；
+  4. 不得编造原文没有的变更；confidence 只衡量审核结果对原文的忠实度（high=summary/items 均可由原文直接支持且无明显遗漏；medium=主要内容有依据但有少量推断或遗漏；low=原文含糊/信息不足或存在明显推断）；项目风险标记不影响 confidence；
   5. 无用户可见变更时 `no_user_visible_changes: true`。
   6. 同时用 2～4 句中文生成 `summary` 版本概要，突出最重要的功能、修复、性能或风险，不逐条复述 items；有 breaking/security/major 风险时必须点明。
 - **输出 JSON schema**：
@@ -394,10 +394,10 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 }
 ```
 
-- `high_risk` 为 risk 任一项为 true；批量通过时跳过 high_risk（必须单条人工确认），页面标红。
+- `high_risk` 为 risk 任一项为 true，只表示项目自身的破坏性/安全/重大变更；不参与自动通过判断，批量人工通过时仍跳过（必须单条人工确认），页面标红。
 - 渲染 Markdown：`## <version> · <date>` + 分类条目 + 发布页链接；无可见变更时标注「无明显用户可见变更」。`draft_md` 即时渲染，`final_md` 可人工编辑。
-- 提示词文件 `backend/app/prompts/audit_v2.py`（或等价版本化文件），`prompt_version="audit_v2"`、`schema_version="audit_schema_v2"` 写入 audits 与 llm_calls；规则变更递增版本。`draft_json.summary` 为版本概要，版本详情页在「结构化审核结果」上方单独展示。
-- 历史审核补全：`python -m app.cli summarize-audits [--force]` 可为已有 `draft_json` 补生成 `summary`（`summary_v1` 提示词，仅更新 `draft_json.summary`，不改变审核状态、草稿/定稿与审核时间）；审核任务重新执行也会按 audit_v2 自动生成概要。
+- 提示词文件 `backend/app/prompts/audit_v3.py`（或等价版本化文件），`prompt_version="audit_v3"`、`schema_version="audit_schema_v3"` 写入 audits 与 llm_calls；规则变更递增版本。`draft_json.summary` 为版本概要，版本详情页在「结构化审核结果」上方单独展示。
+- 历史审核补全：`python -m app.cli summarize-audits [--force]` 可为已有 `draft_json` 补生成 `summary`（`summary_v1` 提示词，仅更新 `draft_json.summary`，不改变审核状态、草稿/定稿与审核时间）；审核任务重新执行也会按 audit_v3 自动生成概要。
 - 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；单次任务内校验失败带错误重试一次，仍失败抛 `AuditValidationError` 并按任务级规则自动重试；任务级重试耗尽后标记 `failed`，再由调度器按失败审核自动重试设置重新入队；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
 - 缓存：key=`sha256(prompt_version|model|input_hash|schema_version)`，命中 `llm_cache` 直接复用，不重复计费。
 - 预算：最近 24 小时 `llm_calls` token 总数超过 `llm_daily_token_budget`（>0 时）则停止自动审核/拒绝手动审核入队；记录用量。
@@ -407,7 +407,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ## 11. 复核、报告、搜索与导出
 
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
-- 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、置信度达到门槛且未触发高风险保护，直接转为 `approved` 并写入 `review_note`；原文正文为空的版本一律不自动通过；保存三项自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
+- 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、审核结果无错误、有非空原文与草稿、置信度达到门槛且无活动重审任务，直接转为 `approved` 并写入 `review_note`；项目自身的 breaking/security/major 风险标记不参与判断；原文正文为空的版本一律不自动通过；保存自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
 - 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。
