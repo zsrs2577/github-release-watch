@@ -115,6 +115,7 @@ export interface SettingsValues {
   llm_price_input_per_million: number
   llm_price_output_per_million: number
   llm_proxy: string
+  package_targets: PackageTarget[]
   session_days: number
   session_max_days: number
   elevate_minutes: number
@@ -124,6 +125,12 @@ export interface SettingsValues {
   trust_proxy_headers: boolean
   cookie_secure: CookieSecure
   timezone: string
+}
+
+export interface PackageTarget {
+  label: string
+  platform: PackagePlatform
+  arch: PackageArch
 }
 
 export type SettingKey = keyof SettingsValues
@@ -164,7 +171,7 @@ export interface SettingsResponse {
 }
 
 /** PUT /api/settings 请求体：任意子集；密钥键用 null 表示清除。 */
-export type SettingsUpdatePayload = Record<string, string | number | boolean | null>
+export type SettingsUpdatePayload = Record<string, string | number | boolean | PackageTarget[] | null>
 
 export interface LlmTestRequest {
   base_url?: string

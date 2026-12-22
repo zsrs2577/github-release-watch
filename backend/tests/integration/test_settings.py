@@ -45,6 +45,7 @@ EXPECTED_VALUE_KEYS = {
     "llm_price_input_per_million",
     "llm_price_output_per_million",
     "llm_proxy",
+    "package_targets",
     "review_auto_approve_enabled",
     "review_auto_approve_min_confidence",
     "review_auto_approve_skip_high_risk",
@@ -88,6 +89,10 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["llm_timeout_seconds"] == 120
     assert body["values"]["llm_max_output_tokens"] == 4096
     assert body["values"]["llm_max_input_chars"] == 40000
+    assert body["values"]["package_targets"] == [
+        {"label": "Windows x64", "platform": "windows", "arch": "x64"},
+        {"label": "Ubuntu/Debian x86_64", "platform": "linux", "arch": "x64"},
+    ]
     assert body["values"]["llm_retries"] == 3
     assert body["values"]["llm_auto_audit"] is True
     assert body["values"]["llm_daily_token_budget"] == 0
@@ -195,6 +200,10 @@ def test_update_non_sensitive_and_persist(client, settings) -> None:
         "elevate_minutes": 3,
         "login_max_attempts": 8,
         "login_window_seconds": 120,
+        "package_targets": [
+            {"label": "Windows x64", "platform": "windows", "arch": "x64"},
+            {"label": "Ubuntu/Debian ARM64", "platform": "linux", "arch": "arm64"},
+        ],
         "timezone": "UTC",
     }
     response = client.put("/api/settings", headers=headers, json=payload)
@@ -247,6 +256,9 @@ def test_update_partial_keeps_other_values(client, settings) -> None:
         {"llm_api_key": ""},
         {"llm_api_key": 123},
         {"repo_check_interval_minutes": 60.5},
+        {"package_targets": []},
+        {"package_targets": [{"label": "Bad", "platform": "linux", "arch": "mips"}]},
+        {"package_targets": [{"label": "", "platform": "linux", "arch": "x64"}]},
     ],
 )
 def test_update_validation_errors(client, settings, payload) -> None:

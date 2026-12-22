@@ -14,6 +14,8 @@ from ..core.errors import validation_error
 from ..core.logging import get_logger
 from ..core.settings_specs import (
     DEFAULT_VALUES,
+    PACKAGE_ARCHES,
+    PACKAGE_PLATFORMS,
     SECRET_SETTING_KEYS,
     SENSITIVE_KEYS,
     SETTING_KEYS,
@@ -129,6 +131,28 @@ def parse_value(
         if not isinstance(raw, bool):
             raise ValueError(f"{spec.key} 必须是布尔值")
         return raw
+    if spec.kind == "json":
+        if not isinstance(raw, list):
+            raise ValueError(f"{spec.key} 必须是列表")
+        if len(raw) > 12:
+            raise ValueError(f"{spec.key} 最多配置 12 个目标")
+        targets: list[dict[str, str]] = []
+        for index, item in enumerate(raw, start=1):
+            if not isinstance(item, dict):
+                raise ValueError(f"{spec.key} 第 {index} 项必须是对象")
+            label = str(item.get("label") or "").strip()
+            platform = str(item.get("platform") or "").strip().lower()
+            arch = str(item.get("arch") or "").strip().lower()
+            if not label or len(label) > 80:
+                raise ValueError(f"{spec.key} 第 {index} 项的标签不能为空且不超过 80 字符")
+            if platform not in PACKAGE_PLATFORMS:
+                raise ValueError(f"{spec.key} 第 {index} 项平台只能是 {', '.join(PACKAGE_PLATFORMS)}")
+            if arch not in PACKAGE_ARCHES:
+                raise ValueError(f"{spec.key} 第 {index} 项架构只能是 {', '.join(PACKAGE_ARCHES)}")
+            targets.append({"label": label, "platform": platform, "arch": arch})
+        if not targets:
+            raise ValueError(f"{spec.key} 至少配置一个安装包目标")
+        return targets
     if spec.kind == "str":
         if not isinstance(raw, str):
             raise ValueError(f"{spec.key} 必须是字符串")
@@ -179,6 +203,12 @@ def parse_env_seed(spec: SettingSpec, raw: str, *, allow_private_llm: bool = Fal
         return parse_value(spec, int(text), allow_private_llm=allow_private_llm)
     if spec.kind == "float":
         return parse_value(spec, float(text), allow_private_llm=allow_private_llm)
+    if spec.kind == "json":
+        try:
+            parsed = json.loads(text)
+        except ValueError as exc:
+            raise ValueError(f"{spec.key} 需要 JSON") from exc
+        return parse_value(spec, parsed, allow_private_llm=allow_private_llm)
     return parse_value(spec, raw, allow_private_llm=allow_private_llm)
 
 

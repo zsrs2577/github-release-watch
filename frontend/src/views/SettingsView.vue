@@ -52,6 +52,7 @@ function groupOf(key: SettingGroupDef['key']): SettingGroupDef {
 const repoGroup = groupOf('repo')
 const githubGroup = groupOf('github')
 const llmGroup = groupOf('llm')
+const packagesGroup = groupOf('packages')
 const reviewGroup = groupOf('review')
 const authGroup = groupOf('auth')
 const miscGroup = groupOf('misc')
@@ -71,6 +72,7 @@ const tocGroups: SettingsTocGroup[] = [
   { key: 'repo', title: repoGroup.title, targetId: 'settings-repo', fields: tocFields(repoGroup.fields) },
   { key: 'github', title: githubGroup.title, targetId: 'github-oauth', fields: tocFields(githubGroup.fields) },
   { key: 'llm', title: llmGroup.title, targetId: 'llm-settings', fields: tocFields(llmGroup.fields) },
+  { key: 'packages', title: packagesGroup.title, targetId: 'settings-packages', fields: tocFields(packagesGroup.fields) },
   { key: 'review', title: reviewGroup.title, targetId: 'settings-review', fields: tocFields(reviewGroup.fields) },
   {
     key: 'auth',
@@ -157,7 +159,18 @@ function isSensitive(key: string): boolean {
 }
 
 function isFormValue(value: unknown): value is SettingsFormValue {
-  return typeof value === 'string' || typeof value === 'number' || typeof value === 'boolean' || value === null
+  return (
+    typeof value === 'string'
+    || typeof value === 'number'
+    || typeof value === 'boolean'
+    || value === null
+    || Array.isArray(value)
+  )
+}
+
+function cloneFormValue(value: SettingsFormValue): SettingsFormValue {
+  if (Array.isArray(value)) return value.map((item) => ({ ...item }))
+  return value
 }
 
 function defaultFor(key: string): SettingsFormValue | undefined {
@@ -168,7 +181,7 @@ function defaultFor(key: string): SettingsFormValue | undefined {
 }
 
 function isValueChanged(key: string): boolean {
-  return (form[key] ?? null) !== (originalValues.value[key] ?? null)
+  return JSON.stringify(form[key] ?? null) !== JSON.stringify(originalValues.value[key] ?? null)
 }
 
 function isSecretChanged(key: string): boolean {
@@ -223,11 +236,13 @@ function applySettings(response: SettingsResponse): void {
   settings.value = response
   const nextValues: Record<string, SettingsFormValue> = {}
   for (const [key, value] of Object.entries(response.values)) {
-    if (isFormValue(value)) nextValues[key] = value
+    if (isFormValue(value)) nextValues[key] = cloneFormValue(value)
   }
   for (const key of Object.keys(form)) delete form[key]
   Object.assign(form, nextValues)
-  originalValues.value = { ...nextValues }
+  originalValues.value = Object.fromEntries(
+    Object.entries(nextValues).map(([key, value]) => [key, cloneFormValue(value)]),
+  )
 
   for (const key of Object.keys(secretInputs)) delete secretInputs[key]
   for (const key of Object.keys(secretClear)) delete secretClear[key]
@@ -363,7 +378,7 @@ async function restoreDefaults(): Promise<void> {
     if (!Object.prototype.hasOwnProperty.call(defaults, def.key)) continue
     const value = defaults[def.key]
     if (isFormValue(value)) {
-      form[def.key] = value
+      form[def.key] = cloneFormValue(value)
       applied += 1
     }
   }
@@ -480,7 +495,7 @@ onBeforeUnmount(() => {
   <div class="page">
     <PageHeader
       title="设置"
-      description="分组配置仓库与调度、GitHub OAuth、LLM、待审自动通过、认证与会话等运行参数；保存后立即生效。敏感字段保存需要 TOTP 二次验证。"
+      description="分组配置仓库与调度、GitHub OAuth、LLM、安装包目标、待审自动通过、认证与会话等运行参数；保存后立即生效。敏感字段保存需要 TOTP 二次验证。"
     >
       <template #actions>
         <n-button :loading="refreshing" :disabled="saving" @click="refreshSettings">刷新</n-button>
@@ -670,6 +685,25 @@ onBeforeUnmount(() => {
               {{ llmTestResult.usage.completion_tokens ?? '—' }} · 合计 {{ llmTestResult.usage.total_tokens ?? '—' }}
             </div>
           </div>
+        </div>
+      </n-card>
+
+      <!-- 安装包目标 -->
+      <n-card :title="packagesGroup.title" size="small" :bordered="true" class="settings-card" id="settings-packages">
+        <p class="settings-group-desc muted">{{ packagesGroup.description }}</p>
+        <div class="settings-fields">
+          <template v-for="field in packagesGroup.fields" :key="field.key">
+            <setting-field-row
+              :def="field"
+              :anchor-id="'setting-' + field.key"
+              :value="form[field.key] ?? null"
+              :default-value="defaultFor(field.key)"
+              :sensitive="isSensitive(field.key)"
+              :changed="isValueChanged(field.key)"
+              :disabled="saving"
+              @update:value="(value) => setValue(field.key, value)"
+            />
+          </template>
         </div>
       </n-card>
 

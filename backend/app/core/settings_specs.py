@@ -12,13 +12,21 @@ from typing import Any
 @dataclass(frozen=True)
 class SettingSpec:
     key: str
-    kind: str  # int / float / bool / str / enum / url / llm_url / timezone
+    kind: str  # int / float / bool / str / enum / url / llm_url / timezone / json
     default: Any
     minimum: float | None = None
     maximum: float | None = None
     choices: tuple[str, ...] | None = None
     sensitive: bool = False
     secret: bool = False
+
+
+PACKAGE_PLATFORMS = ("windows", "linux", "macos", "other")
+PACKAGE_ARCHES = ("x64", "x86", "arm64", "universal", "unknown")
+PACKAGE_TARGET_DEFAULT = [
+    {"label": "Windows x64", "platform": "windows", "arch": "x64"},
+    {"label": "Ubuntu/Debian x86_64", "platform": "linux", "arch": "x64"},
+]
 
 
 def _spec(
@@ -82,6 +90,8 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("llm_price_input_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_price_output_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_proxy", "url", "", sensitive=True),
+    # ---------- 安装包目标 ----------
+    _spec("package_targets", "json", PACKAGE_TARGET_DEFAULT),
     # ---------- 待审与自动通过 ----------
     _spec("review_auto_approve_enabled", "bool", False),
     _spec("review_auto_approve_min_confidence", "enum", "high", choices=("low", "medium", "high")),

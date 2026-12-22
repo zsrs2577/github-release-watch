@@ -29,7 +29,11 @@ class PackagesResult(BaseModel):
     packages: list[PackageSelection] = Field(default_factory=list, max_length=30)
 
 
-def parse_packages_result(content: str, assets: list[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_packages_result(
+    content: str,
+    assets: list[dict[str, Any]],
+    targets: list[dict[str, Any]] | None = None,
+) -> list[dict[str, Any]]:
     """解析模型输出，并用程序保存的原始资产回填名称/URL/大小。"""
 
     data = extract_json_object(content)
@@ -60,6 +64,15 @@ def parse_packages_result(content: str, assets: list[dict[str, Any]]) -> list[di
         for asset in assets
         if isinstance(asset, dict) and int(asset.get("id") or 0) > 0
     }
+    target_map: dict[tuple[str, str], dict[str, Any]] = {}
+    if targets:
+        for target in targets:
+            if not isinstance(target, dict):
+                continue
+            platform = str(target.get("platform") or "").strip().lower()
+            arch = str(target.get("arch") or "").strip().lower()
+            if platform and arch:
+                target_map.setdefault((platform, arch), target)
     selected: list[dict[str, Any]] = []
     seen: set[int] = set()
     unknown = 0
@@ -74,6 +87,20 @@ def parse_packages_result(content: str, assets: list[dict[str, Any]]) -> list[di
         if not url.startswith(("https://", "http://")):
             unknown += 1
             continue
+        if target_map and (item.platform, item.arch) not in target_map:
+            continue
+        target = target_map.get((item.platform, item.arch)) if target_map else None
+        target_label = str((target or {}).get("label") or "").strip()
+        label = item.label.strip() or str(asset.get("name") or "")
+        if target_label and target_label not in label:
+            kind_label = {
+                "installer": "安装包",
+                "portable": "便携包",
+                "archive": "压缩包",
+                "package": "软件包",
+                "other": "包",
+            }.get(item.kind, "包")
+            label = f"{target_label} {kind_label}"
         seen.add(item.asset_id)
         selected.append(
             {
@@ -81,7 +108,7 @@ def parse_packages_result(content: str, assets: list[dict[str, Any]]) -> list[di
                 "name": str(asset.get("name") or ""),
                 "url": url,
                 "size": int(asset.get("size") or 0),
-                "label": item.label.strip() or str(asset.get("name") or ""),
+                "label": label,
                 "platform": item.platform,
                 "arch": item.arch,
                 "kind": item.kind,

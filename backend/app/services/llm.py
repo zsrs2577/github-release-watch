@@ -804,6 +804,11 @@ def classify_release_packages(
         release.packages_json = "[]"
         db.flush()
         return []
+    targets = settings_service.get_setting(db, "package_targets")
+    if not isinstance(targets, list) or not targets:
+        release.packages_json = "[]"
+        db.flush()
+        return []
     cfg = build_llm_config(db, runtime)
     if not cfg.configured:
         raise LLMNotConfigured("LLM 未配置完整")
@@ -820,6 +825,7 @@ def classify_release_packages(
                 published_at=to_iso(release.published_at),
                 body=release.raw_body or "",
                 assets=assets,
+                targets=targets,
             ),
         },
     ]
@@ -836,7 +842,7 @@ def classify_release_packages(
             prompt_version=PACKAGES_PROMPT_VERSION,
         )
         try:
-            packages = parse_packages_result(response.content, assets)
+            packages = parse_packages_result(response.content, assets, targets=targets)
         except ValueError as exc:
             last_error = _sanitize(exc, 220)
             logger.warning("版本 %s 安装包输出校验失败（第 %d 次）：%s", release.version, attempt + 1, last_error)

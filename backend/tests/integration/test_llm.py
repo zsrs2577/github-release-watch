@@ -312,6 +312,8 @@ def test_packages_job_selects_assets_and_keeps_original_download_url(app_factory
     user = mock.calls[0]["messages"][1]["content"]
     assert "App-Setup.exe" in user
     assert "App-Setup.exe.sha256" in user
+    assert "TARGETS" in user
+    assert "Ubuntu/Debian x86_64" in user
     with runtime.session() as db:
         release = db.get(Release, vid)
         assert release is not None
