@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.25.1**（dev-dev 分支，0.25.x 开发线）
+当前版本：**0.25.2**（dev-dev 分支，0.25.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -33,7 +33,7 @@
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
 > 风险标记、置信度只衡量审核忠实度；0.24.2 发布说明为空壳时改用 commit 描述补充审核；`dev-dev` 从
-> `0.25.2` 继续本地步进（不推送）。
+> `0.25.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -114,6 +114,17 @@
 ## 版本变更记录
 
 ### 0.25.x（当前开发线）
+
+- **0.25.2**（dev-dev）：**安装包挑选与仓库简介**。
+
+  · 迁移 0008：`releases.assets_json`/`packages_json`、`repos.about_json`/`about_fetched_at`；
+  · GitHub releases API 解析资产（id/name/url/size/content_type/label）；仓库 About 抓取
+    description/homepage/topics/language/stars/forks/license/archived；
+  · 新增 `release_packages` 后台任务与 `packages_v1` 提示词：LLM 只返回 asset_id、平台/架构/类型/
+    中文标签，程序按 asset_id 回填 GitHub 原始下载链接；不下载、不转存；无匹配包保存空数组；
+  · 版本详情页版本概要下展示该版本安装包；仓库详情页顶部信息与版本时间线之间展示 GitHub 简介
+    和最新一个有安装包的版本（不是简单取最新版本）；
+  · 测试：后端 190 测试、前端 type-check/build 通过；版本 0.25.2。
 
 - **0.25.1**（dev-dev）：**0.25.0 发布与 commit 兜底真实审核验证**。
 

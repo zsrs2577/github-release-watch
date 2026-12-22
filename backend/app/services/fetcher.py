@@ -220,6 +220,12 @@ def hash_body(text: str | None) -> str | None:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
+def _assets_json(assets: list[dict[str, Any]] | None) -> str | None:
+    if not assets:
+        return None
+    return json.dumps(assets, ensure_ascii=False, sort_keys=True)
+
+
 def _repo_release_audits(db: Session, release_ids: list[int]) -> dict[int, Audit]:
     if not release_ids:
         return {}
@@ -248,6 +254,9 @@ def process_fetch_result(
     meta: dict[str, Any] = {}
     meta["llm_auto_audit"] = bool(values.get("llm_auto_audit", True))
     meta["llm_configured"] = settings_service.llm_configured(db)
+    if discovery.about:
+        repo.about_json = json.dumps(discovery.about, ensure_ascii=False, sort_keys=True)
+        repo.about_fetched_at = now
     if discovery.notes:
         meta["discovery_notes"] = discovery.notes
     if discovery.errors:
@@ -260,6 +269,7 @@ def process_fetch_result(
     updated_ids: list[int] = []
     created: list[Release] = []
     body_changed: list[Release] = []
+    packages_needed: list[Release] = []
     deferred: list[github.RemoteVersion] = []
     deferred_versions: list[str] = []
     baseline_truncated = 0
@@ -358,6 +368,16 @@ def process_fetch_result(
             elif remote.source_url and trigger == "backfill" and remote.source_url != release.source_url:
                 release.source_url = remote.source_url
                 changed = True
+            remote_assets_json = _assets_json(remote.assets)
+            if remote_assets_json:
+                release_assets_json = release.assets_json
+                if remote_assets_json != release_assets_json:
+                    release.assets_json = remote_assets_json
+                    release.packages_json = None
+                    packages_needed.append(release)
+                    changed = True
+                elif release.packages_json is None:
+                    packages_needed.append(release)
             if changed:
                 updated_versions.append(release.version)
                 updated_ids.append(release.id)
@@ -376,6 +396,7 @@ def process_fetch_result(
                 raw_body=body,
                 raw_hash=hash_body(body),
                 body_source=remote.body_source or "none",
+                assets_json=_assets_json(remote.assets),
                 is_baseline=baseline_flag,
                 fetched_at=now,
             )
@@ -384,6 +405,8 @@ def process_fetch_result(
             existing[key] = release
             all_versions.append(release)
             created.append(release)
+            if remote.assets:
+                packages_needed.append(release)
         for release in created:
             search.reindex_release(db, release.id)
         for release_id in updated_ids:
@@ -487,6 +510,32 @@ def process_fetch_result(
                     audit_meta["reused"] += 1
             db.flush()
     meta["audit"] = audit_meta
+    packages_meta: dict[str, Any] = {"enqueued": 0, "reused": 0, "skipped_reason": None}
+    unique_packages: list[Release] = []
+    seen_package_ids: set[int] = set()
+    for release in packages_needed:
+        if release.id in seen_package_ids:
+            continue
+        if not (release.assets_json or "").strip():
+            continue
+        seen_package_ids.add(release.id)
+        unique_packages.append(release)
+    if unique_packages:
+        if not llm_ok:
+            packages_meta["skipped_reason"] = "llm_not_configured"
+        elif llm.budget_exhausted(db):
+            packages_meta["skipped_reason"] = "budget_exhausted"
+        else:
+            for release in unique_packages:
+                job, created_job = jobs.enqueue_packages(
+                    db, release.id, "backfill" if trigger == "backfill" else "auto"
+                )
+                if created_job:
+                    packages_meta["enqueued"] += 1
+                else:
+                    packages_meta["reused"] += 1
+            db.flush()
+    meta["packages"] = packages_meta
     meta["created_versions"] = [row.version for row in created]
     meta["updated_versions"] = updated_versions
     if deferred_versions:

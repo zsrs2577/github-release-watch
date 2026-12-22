@@ -64,6 +64,50 @@ def _json_dict(raw: str | None) -> Any:
         return None
 
 
+def _json_list(raw: str | None) -> list[Any]:
+    if not raw:
+        return []
+    try:
+        data = json.loads(raw)
+    except (ValueError, TypeError):
+        return []
+    return data if isinstance(data, list) else []
+
+
+def _repo_about(repo: Repo) -> dict[str, Any] | None:
+    data = _json_dict(repo.about_json)
+    return data if isinstance(data, dict) else None
+
+
+def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
+    """返回最新一个带已选安装包的版本；没有则返回 None。"""
+
+    rows = (
+        db.execute(
+            select(Release)
+            .where(Release.repo_id == repo_id, Release.packages_json.is_not(None))
+            .order_by(
+                Release.published_at.is_(None).asc(),
+                Release.published_at.desc(),
+                Release.id.desc(),
+            )
+        )
+        .scalars()
+        .all()
+    )
+    for release in rows:
+        packages = _json_list(release.packages_json)
+        if packages:
+            return {
+                "release_id": release.id,
+                "version": release.version,
+                "published_at": to_iso(release.published_at),
+                "source_url": release.source_url,
+                "packages": packages,
+            }
+    return None
+
+
 def effective_interval(repo: Repo, values: dict[str, Any]) -> int:
     if repo.interval_minutes is not None:
         return int(repo.interval_minutes)
@@ -201,7 +245,13 @@ def repo_detail(db: Session, repo: Repo) -> dict[str, Any]:
         "failed": by_status.get("failed", 0),
         "no_audit": max(0, total_releases - audited),
     }
-    return {**summary, "stats": stats, "recent_runs": recent_runs(db, 5, repo.id)}
+    return {
+        **summary,
+        "about": _repo_about(repo),
+        "latest_packages": _latest_packages(db, repo.id),
+        "stats": stats,
+        "recent_runs": recent_runs(db, 5, repo.id),
+    }
 
 
 def audit_summary(audit: Audit | None) -> dict[str, Any] | None:
@@ -282,6 +332,7 @@ def release_detail(release: Release, repo: Repo, audit: Audit | None) -> dict[st
         "refetch_attempted_at": to_iso(release.refetch_attempted_at),
         "raw_hash": release.raw_hash,
         "fetched_at": to_iso(release.fetched_at),
+        "packages": _json_list(release.packages_json),
         "audit": audit_detail(audit),
     }
 

@@ -18,6 +18,7 @@ import MarkdownView from '../components/MarkdownView.vue'
 import AuditStatusTag from '../components/AuditStatusTag.vue'
 import AuditJobTable from '../components/AuditJobTable.vue'
 import ConfidenceTag from '../components/ConfidenceTag.vue'
+import PackageLinks from '../components/PackageLinks.vue'
 import RiskTags from '../components/RiskTags.vue'
 import { isApiError } from '../api/client'
 import { auditJobsApi, versionsApi } from '../api/endpoints'
@@ -500,6 +501,13 @@ onMounted(() => {
         <div v-else class="muted small">
           当前审核记录尚无版本概要；使用新版审核重新生成后会在此自动展示。
         </div>
+      </n-card>
+
+      <n-card v-if="detail.packages.length" size="small" :bordered="true" class="mb-16" title="安装包">
+        <template #header-extra>
+          <span class="muted small">{{ detail.packages.length }} 个</span>
+        </template>
+        <PackageLinks :packages="detail.packages" />
       </n-card>
 
       <n-card v-if="audit" size="small" :bordered="true" class="mb-16" title="结构化审核结果">
