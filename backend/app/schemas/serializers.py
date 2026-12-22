@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ..core.timeutil import to_iso
 from ..db.models import Audit, AuditLog, Release, Repo, Run, SessionRecord
+from ..services import about as about_service
 from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
 
 _DEFAULT_RISK = {"breaking": False, "security": False, "major": False}
@@ -77,7 +78,7 @@ def _json_list(raw: str | None) -> list[Any]:
 
 def _repo_about(repo: Repo) -> dict[str, Any] | None:
     data = _json_dict(repo.about_json)
-    return data if isinstance(data, dict) else None
+    return about_service.for_display(data if isinstance(data, dict) else None)
 
 
 def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:

@@ -899,6 +899,7 @@ def discover_remote_versions(
     *,
     token: str | None,
     client: httpx.Client | None = None,
+    refresh_about: bool = True,
 ) -> FetchDiscovery:
     """按仓库 source_strategy/channel 执行版本发现（含回退）。"""
 
@@ -937,17 +938,20 @@ def discover_remote_versions(
             active_token = None
             return fn(None)
 
-    try:
-        discovery.about = fetch_repo_about(
-            client,
-            repo.owner,
-            repo.repo,
-            token=active_token,
-            api_base=api_base,
-            retries=retries,
-        )
-    except UpstreamError as exc:
-        discovery.notes["about_error"] = sanitize_message(exc)
+    if refresh_about:
+        try:
+            discovery.about = fetch_repo_about(
+                client,
+                repo.owner,
+                repo.repo,
+                token=active_token,
+                api_base=api_base,
+                retries=retries,
+            )
+        except UpstreamError as exc:
+            discovery.notes["about_error"] = sanitize_message(exc)
+    else:
+        discovery.notes["about_skipped"] = "about_refresh_interval"
 
     def git_tags() -> tuple[list[RemoteVersion] | None, str]:
         tags, detail = git_ls_remote(

@@ -13,7 +13,7 @@ from sqlalchemy.orm import Session
 from ..core.logging import get_logger
 from ..core.timeutil import to_iso, utcnow
 from ..db.models import Job, Repo
-from . import fetcher, github, jobs, llm, review, settings as settings_service
+from . import about as about_service, fetcher, github, jobs, llm, review, settings as settings_service
 
 logger = get_logger("scheduler")
 
@@ -227,6 +227,7 @@ class Scheduler:
             (jobs.JOB_FETCH, fetch_limit),
             (jobs.JOB_AUDIT, llm_limit),
             (jobs.JOB_PACKAGES, llm_limit),
+            (jobs.JOB_ABOUT, llm_limit),
         ):
             running = jobs.count_jobs(db, kind=kind, status="running")
             available = max(0, limit - running)
@@ -283,6 +284,18 @@ class Scheduler:
             release_id = payload.get("release_id")
             if release_id is not None:
                 llm.mark_audit_failed(db, self.runtime, int(release_id), error)
+        elif job.kind == jobs.JOB_ABOUT:
+            payload = jobs.get_job_payload(job)
+            repo_id = payload.get("repo_id")
+            repo = db.get(Repo, repo_id) if repo_id is not None else None
+            if repo is not None:
+                data = about_service.parse_about(repo.about_json)
+                if data is not None:
+                    # 翻译最终失败后按天重试，避免每次抓取都重复调用 LLM。
+                    repo.about_json = about_service.dump_about(
+                        about_service.mark_translation_attempted(data, utcnow())
+                    )
+                    db.flush()
 
     # ------------------------------------------------------------------
     # 状态
@@ -327,7 +340,7 @@ class Scheduler:
         active_fetch = jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="running")
         active_llm = jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="running") + jobs.count_jobs(
             db, kind=jobs.JOB_PACKAGES, status="running"
-        )
+        ) + jobs.count_jobs(db, kind=jobs.JOB_ABOUT, status="running")
         return {
             "enabled": bool(values.get("scheduler_enabled", True)),
             "running": self.running,
@@ -340,7 +353,8 @@ class Scheduler:
                 "running": jobs.count_jobs(db, status="running"),
                 "queued_fetch": jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="queued"),
                 "queued_llm": jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="queued")
-                + jobs.count_jobs(db, kind=jobs.JOB_PACKAGES, status="queued"),
+                + jobs.count_jobs(db, kind=jobs.JOB_PACKAGES, status="queued")
+                + jobs.count_jobs(db, kind=jobs.JOB_ABOUT, status="queued"),
                 "failed_last_24h": jobs.count_failed_since(db, now - timedelta(hours=24)),
             },
             "last_error": self.last_error,
@@ -362,6 +376,8 @@ def _run_claimed_job(runtime: Any, job_id: int) -> None:
             llm.execute_audit_job(runtime, job_id)
         elif kind == jobs.JOB_PACKAGES:
             llm.execute_packages_job(runtime, job_id)
+        elif kind == jobs.JOB_ABOUT:
+            llm.execute_about_job(runtime, job_id)
         elif kind is not None:  # 未知任务类型：直接完成，避免死循环
             with runtime.session() as db:
                 job = db.get(Job, job_id)

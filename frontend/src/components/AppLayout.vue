@@ -12,7 +12,6 @@ import {
 } from 'naive-ui'
 import {
   CheckmarkDoneOutline,
-  CloudUploadOutline,
   DocumentTextOutline,
   GitNetworkOutline,
   HomeOutline,
@@ -24,6 +23,7 @@ import {
   ShieldCheckmarkOutline,
 } from '@vicons/ionicons5'
 import { useAppStore } from '../stores/app'
+import AppBrandIcon from './AppBrandIcon.vue'
 import { isElevatedUntil, useSessionStore } from '../stores/session'
 import { useNow } from '../composables/useNow'
 import { confirmAction, notifyError, notifySuccess } from '../utils/feedback'
@@ -136,7 +136,7 @@ onMounted(() => {
           </template>
         </n-button>
         <router-link class="brand-link" to="/">
-          <n-icon class="brand-icon" size="24"><CloudUploadOutline /></n-icon>
+          <app-brand-icon :size="26" />
           <span class="brand-name">GitHub Release Watch</span>
         </router-link>
         <span class="topbar-page-title">{{ pageTitle }}</span>
@@ -161,7 +161,7 @@ onMounted(() => {
     <div class="app-body">
       <aside class="app-sider">
         <div class="sider-header">
-          <div class="sider-brand">GitHub Release Watch</div>
+          <div class="sider-brand"><app-brand-icon :size="22" /><span>GitHub Release Watch</span></div>
           <div class="sider-subtitle">版本监控与中文审核整理</div>
         </div>
         <div class="sider-menu">

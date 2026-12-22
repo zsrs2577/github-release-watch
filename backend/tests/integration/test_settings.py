@@ -541,3 +541,105 @@ def test_llm_test_endpoint_invalid_override(client, settings) -> None:
     )
     assert response.status_code == 422
     assert response.json()["error"]["code"] == "VALIDATION_ERROR"
+
+
+def test_github_test_endpoint_requires_elevate(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    expire_elevation(client)
+    response = client.post("/api/settings/github/test", headers=headers, json={})
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "ELEVATE_REQUIRED"
+
+
+def test_github_test_endpoint_reports_each_site(app_factory) -> None:
+    seen: list[str] = []
+    git_seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(str(request.url))
+        host = request.url.host
+        if host == "api.github.com":
+            return httpx.Response(200, json={"rate": {"remaining": 4900}})
+        if host == "github.com" and request.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *")
+        if host == "raw.githubusercontent.com":
+            return httpx.Response(200, text="# readme")
+        return httpx.Response(404, text="not found")
+
+    def git(owner: str, repo: str, proxy: str | None, timeout: float):
+        git_seen.append(f"{owner}/{repo}")
+        return ["HEAD"], "1 tags"
+
+    client, settings = app_factory(
+        github_transport=httpx.MockTransport(handler),
+        git_ls_remote_hook=git,
+    )
+    headers = auth_headers(login(client, settings))
+    response = client.post("/api/settings/github/test", headers=headers, json={})
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is True
+    assert body["proxy"] is None and body["proxy_from_form"] is False
+    assert body["checked_at"]
+    checks = {item["key"]: item for item in body["checks"]}
+    assert set(checks) == {"api", "web", "raw", "git"}
+    assert all(item["ok"] for item in checks.values())
+    assert checks["api"]["status_code"] == 200
+    assert checks["git"]["ok"] is True
+    assert git_seen == ["octocat/Hello-World"]
+    assert any(url.endswith("/rate_limit") for url in seen)
+    assert any(url.endswith("/robots.txt") for url in seen)
+    # 不落库设置、不泄漏任何表单/密钥值
+    saved = client.get("/api/settings").json()
+    assert saved["values"]["github_proxy"] == ""
+    logs = client.get("/api/audit-log", params={"action": "github.test"}).json()
+    assert logs["total"] == 1
+    assert logs["items"][0]["result"] == "success"
+
+
+def test_github_test_endpoint_uses_form_proxy_and_reports_failures(app_factory) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com":
+            return httpx.Response(500, text="upstream boom")
+        if request.url.path == "/robots.txt":
+            return httpx.Response(200, text="ok")
+        return httpx.Response(200, text="# readme")
+
+    client, settings = app_factory(
+        github_transport=httpx.MockTransport(handler),
+        git_ls_remote_hook=lambda *args: (None, "fatal: unable to access repository"),
+    )
+    headers = auth_headers(login(client, settings))
+    response = client.post(
+        "/api/settings/github/test",
+        headers=headers,
+        json={"proxy": "http://user:pass@127.0.0.1:7890", "timeout_seconds": 15},
+    )
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["ok"] is False
+    assert body["proxy"] == "http://***:***@127.0.0.1:7890"
+    assert body["proxy_from_form"] is True
+    assert body["timeout_seconds"] == 15
+    checks = {item["key"]: item for item in body["checks"]}
+    assert checks["api"]["ok"] is False
+    assert checks["api"]["error"]
+    assert checks["web"]["ok"] is True
+    assert checks["git"]["ok"] is False
+    assert "unable to access" in (checks["git"]["error"] or "")
+    assert "pass" not in json.dumps(body, ensure_ascii=False)
+    logs = client.get("/api/audit-log", params={"action": "github.test"}).json()
+    assert logs["items"][0]["result"] == "failure"
+    saved = client.get("/api/settings").json()
+    assert saved["values"]["github_proxy"] == ""
+
+
+def test_github_test_endpoint_invalid_proxy(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    response = client.post(
+        "/api/settings/github/test",
+        headers=headers,
+        json={"proxy": "socks5://127.0.0.1:1080"},
+    )
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "VALIDATION_ERROR"

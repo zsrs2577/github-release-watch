@@ -360,6 +360,103 @@ def test_fetch_stores_release_assets_and_repo_about(app_factory) -> None:
         assert db.query(Job).count() == 1
 
 
+def test_fetch_refreshes_about_daily_and_translates_on_change(app_factory) -> None:
+    about_request_count = {"value": 0}
+    fake = FakeGitHub(
+        releases=[_release("v1.0.0", "notes")],
+        git_tags=["v1.0.0"],
+        about={
+            "description": "A useful app — Modern tool for every day.",
+            "homepage": "https://example.com/app",
+            "topics": ["tool"],
+            "language": "Rust",
+            "stargazers_count": 42,
+            "forks_count": 3,
+        },
+    )
+    original_handler = fake.handler
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "api.github.com" and request.url.path.count("/") == 3:
+            about_request_count["value"] += 1
+        return original_handler(request)
+
+    client, settings = _open_github(app_factory, fake)
+    client.app.state.runtime.config.github_transport = httpx.MockTransport(handler)
+    headers = auth_headers(login(client, settings))
+    client.put("/api/settings", headers=headers, json={"scheduler_enabled": False})
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+
+    with client.app.state.runtime.session() as db:
+        repo_row = db.get(Repo, rid)
+        assert repo_row is not None
+        about = json.loads(repo_row.about_json or "{}")
+        assert about["description"] == "A useful app — Modern tool for every day."
+        assert "description_zh" not in about
+        assert about_request_count["value"] == 1
+
+    # 能返回有效中文简介后再触发翻译任务
+    interpretation = {"hits": 0}
+
+    def llm_handler(request: httpx.Request) -> httpx.Response:
+        interpretation["hits"] += 1
+        body = json.loads(request.content)
+        content = json.dumps({"description_zh": "一款实用的日常工具。"}, ensure_ascii=False)
+        return httpx.Response(
+            200,
+            json={
+                "model": body.get("model", "mock-model"),
+                "choices": [{"message": {"role": "assistant", "content": content}}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15},
+            },
+        )
+
+    client.app.state.runtime.config.llm_transport = httpx.MockTransport(llm_handler)
+    _configure_llm(client, headers)
+    # 未到 24 小时：不应再次访问 GitHub About，但仍会补翻译
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+    with client.app.state.runtime.session() as db:
+        assert about_request_count["value"] == 1
+        repo_row = db.get(Repo, rid)
+        about = json.loads(repo_row.about_json or "{}")
+        assert about["description_zh"] == "一款实用的日常工具。"
+        from app.db.models import Job
+
+        about_jobs = db.query(Job).filter(Job.kind == "repo_about").all()
+        assert len(about_jobs) == 1
+        assert about_jobs[0].status == "done"
+    detail = client.get(f"/api/repos/{rid}").json()
+    assert detail["about"]["description"] == "一款实用的日常工具。"
+    assert detail["about"]["description_original"] == "A useful app — Modern tool for every day."
+    assert detail["about"]["translated"] is True
+    # 原文未变化时保留译文
+    from app.core.timeutil import utcnow as test_utcnow
+
+    with client.app.state.runtime.session() as db:
+        repo_row = db.get(Repo, rid)
+        assert repo_row is not None
+        about = json.loads(repo_row.about_json or "{}")
+        assert about["description_zh"] == "一款实用的日常工具。"
+        assert "translation_source_hash" in about
+        repo_row.about_fetched_at = test_utcnow() - timedelta(hours=25)
+        # 改原文：旧译文必须失效并重新翻译
+        about["description"] = "A changed description."
+        repo_row.about_json = json.dumps(about, ensure_ascii=False)
+        db.flush()
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+    with client.app.state.runtime.session() as db:
+        assert about_request_count["value"] == 2
+        repo_row = db.get(Repo, rid)
+        about = json.loads(repo_row.about_json or "{}")
+        assert about["description_zh"] == "一款实用的日常工具。"
+    assert interpretation["hits"] >= 2
+
+
 def test_fetch_channel_any_and_baseline_entries_override(app_factory) -> None:
     fake = FakeGitHub(
         releases=[

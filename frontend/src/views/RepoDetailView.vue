@@ -92,6 +92,7 @@ const appliedQ = ref(resolveInitialVersionQ())
 const checking = ref(false)
 const backfilling = ref(false)
 const downloading = ref(false)
+const showAboutOriginal = ref(false)
 const aboutHomepage = computed(() => {
   const value = repo.value?.about?.homepage?.trim() ?? ''
   return /^https?:\/\//i.test(value) ? value : ''
@@ -423,7 +424,21 @@ onMounted(() => {
             <a class="link small" :href="repo.url" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
           </template>
           <template v-if="repo.about">
-            <p class="about-description">{{ repo.about.description || '暂无简介' }}</p>
+            <div class="about-description-head">
+              <p class="about-description">{{ repo.about.description || '暂无简介' }}</p>
+              <n-tag v-if="repo.about.translated" size="small" type="success" :bordered="false">
+                中文翻译
+              </n-tag>
+            </div>
+            <div
+              v-if="repo.about.translated && repo.about.description_original && repo.about.description_original !== repo.about.description"
+              class="about-original"
+            >
+              <n-button size="tiny" quaternary @click="showAboutOriginal = !showAboutOriginal">
+                {{ showAboutOriginal ? '收起原文' : '查看原文' }}
+              </n-button>
+              <p v-if="showAboutOriginal" class="muted small">{{ repo.about.description_original }}</p>
+            </div>
             <div v-if="aboutHomepage" class="about-row">
               <span class="detail-label">主页</span>
               <a class="link" :href="aboutHomepage" target="_blank" rel="noopener noreferrer">{{ aboutHomepage }}</a>
@@ -439,6 +454,7 @@ onMounted(() => {
               <span>Fork {{ formatNumber(repo.about.forks) }}</span>
               <span v-if="repo.about.license">许可证：{{ repo.about.license }}</span>
               <n-tag v-if="repo.about.archived" size="small" type="warning" :bordered="false">已归档</n-tag>
+              <span v-if="repo.about.translated_at">翻译时间：{{ formatDateTime(repo.about.translated_at) }}</span>
             </div>
           </template>
           <div v-else class="muted small">GitHub 简介尚未抓取；下次检查后会自动更新。</div>
@@ -587,9 +603,24 @@ onMounted(() => {
   gap: 16px;
 }
 .about-description {
-  margin: 0 0 10px;
+  margin: 0;
   line-height: 1.65;
   white-space: pre-wrap;
+}
+.about-description-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+.about-original {
+  margin: -4px 0 10px;
+}
+.about-original p {
+  margin: 4px 0 0;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .about-row {
   display: flex;

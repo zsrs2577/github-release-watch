@@ -10,6 +10,8 @@ import SettingsToc from '../components/settings/SettingsToc.vue'
 import { authApi, githubOAuthApi, settingsApi } from '../api/endpoints'
 import type {
   GitHubOAuthStatus,
+  GithubTestRequest,
+  GithubTestResult,
   LlmTestRequest,
   LlmTestResponse,
   SettingsResponse,
@@ -104,6 +106,9 @@ const oauthRefreshing = ref(false)
 const llmTesting = ref(false)
 const llmTestResult = ref<LlmTestResponse | null>(null)
 const llmTestError = ref('')
+const githubTesting = ref(false)
+const githubTestResult = ref<GithubTestResult | null>(null)
+const githubTestError = ref('')
 
 const rotating = ref(false)
 const passwordModalVisible = ref(false)
@@ -388,6 +393,8 @@ async function restoreDefaults(): Promise<void> {
   }
   llmTestResult.value = null
   llmTestError.value = ''
+  githubTestResult.value = null
+  githubTestError.value = ''
   notifyInfo(applied > 0 ? '已按默认值填充表单，点击「保存设置」后生效' : '服务端未返回可用的默认值')
 }
 
@@ -419,6 +426,28 @@ async function testLlm(): Promise<void> {
     llmTestError.value = errorText(caught)
   } finally {
     llmTesting.value = false
+  }
+}
+
+async function testGithub(): Promise<void> {
+  if (githubTesting.value) return
+  githubTesting.value = true
+  githubTestResult.value = null
+  githubTestError.value = ''
+  try {
+    const payload: GithubTestRequest = {
+      proxy: stringValue('github_proxy').trim(),
+    }
+    const timeout = numberValueOrNull('github_request_timeout_seconds')
+    if (timeout !== null) payload.timeout_seconds = timeout
+    const response = await settingsApi.testGithub(payload)
+    githubTestResult.value = response
+    if (response.ok) notifySuccess('GitHub 连通性测试全部通过')
+    else notifyWarning('GitHub 连通性测试存在失败项，请查看展开结果')
+  } catch (caught) {
+    githubTestError.value = errorText(caught)
+  } finally {
+    githubTesting.value = false
   }
 }
 
@@ -614,6 +643,55 @@ onBeforeUnmount(() => {
               @update:value="(value) => setValue(field.key, value)"
             />
           </template>
+        </div>
+
+        <div class="github-test-panel">
+          <div class="llm-test-head">
+            <div>
+              <strong>GitHub 连通性测试</strong>
+              <p class="muted small">
+                使用当前表单中的 GitHub 抓取代理与超时时间，依次测试 GitHub API、网页、Raw 内容与 git 访问；未改动的字段使用已保存值，留空表示直连。测试需要 TOTP 二次验证。
+              </p>
+            </div>
+            <n-button type="primary" secondary :loading="githubTesting" :disabled="saving" @click="testGithub">
+              测试 GitHub 连通性
+            </n-button>
+          </div>
+          <n-alert v-if="githubTestError" type="error" :bordered="false" class="mt-12" title="GitHub 连通性测试失败">
+            {{ githubTestError }}
+          </n-alert>
+          <div v-if="githubTestResult" class="llm-test-result">
+            <div class="tag-group">
+              <n-tag :type="githubTestResult.ok ? 'success' : 'warning'" size="small" :bordered="false">
+                {{ githubTestResult.ok ? '全部通过' : '存在失败项' }}
+              </n-tag>
+              <span class="muted small">
+                代理：{{ githubTestResult.proxy || '直连' }}
+                <template v-if="githubTestResult.proxy_from_form">（表单值，未保存）</template>
+                · 超时：{{ githubTestResult.timeout_seconds }} 秒
+              </span>
+            </div>
+            <div class="github-check-list">
+              <div v-for="item in githubTestResult.checks" :key="item.key" class="github-check-row">
+                <div class="github-check-main">
+                  <span class="github-check-label">{{ item.label }}</span>
+                  <n-tag :type="item.ok ? 'success' : 'error'" size="small" :bordered="false">
+                    {{ item.ok ? '可用' : '失败' }}
+                  </n-tag>
+                  <span class="muted small">
+                    {{ item.status_code ? `HTTP ${item.status_code} · ` : '' }}{{ item.latency_ms }} ms
+                  </span>
+                </div>
+                <div class="github-check-url muted small">{{ item.url }}</div>
+                <div v-if="item.error || item.detail" class="small" :class="item.ok ? 'muted' : 'text-danger'">
+                  {{ item.error || item.detail }}
+                </div>
+              </div>
+            </div>
+            <p class="muted small">
+              测试结果不保存任何表单修改；完成时间：{{ formatDateTime(githubTestResult.checked_at) }}
+            </p>
+          </div>
         </div>
       </n-card>
 

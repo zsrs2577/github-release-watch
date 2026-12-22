@@ -266,6 +266,10 @@ export interface RepoDetail extends RepoSummary {
 
 export interface RepoAbout {
   description: string
+  description_original: string
+  translated: boolean
+  translated_at: string | null
+  model: string | null
   homepage: string
   topics: string[]
   language: string
@@ -275,6 +279,31 @@ export interface RepoAbout {
   archived: boolean
   default_branch: string
   pushed_at: string
+}
+
+export interface GithubCheckItem {
+  key: string
+  label: string
+  url: string
+  ok: boolean
+  status_code: number | null
+  latency_ms: number
+  error: string | null
+  detail?: string | null
+}
+
+export interface GithubTestResult {
+  ok: boolean
+  proxy: string | null
+  proxy_from_form: boolean
+  timeout_seconds: number
+  checked_at: string | null
+  checks: GithubCheckItem[]
+}
+
+export interface GithubTestRequest {
+  proxy?: string | null
+  timeout_seconds?: number | null
 }
 
 export type PackagePlatform = 'windows' | 'linux' | 'macos' | 'other'

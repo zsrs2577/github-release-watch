@@ -29,6 +29,7 @@ from app.schemas.audit import (
     parse_cached_result,
     render_draft_md,
 )
+from app.schemas.about import parse_about_result, validate_about_translation
 from app.schemas.packages import parse_packages_result
 from app.services import fetcher, github, search
 from app.services.settings import validate_llm_base_url
@@ -375,6 +376,22 @@ def test_logging_redaction_and_file(tmp_path: Path) -> None:
     content = log_file.read_text(encoding="utf-8")
     assert unique not in content
     assert "测试日志" in content
+
+
+def test_about_translation_parse_and_language_guard() -> None:
+    assert parse_about_result('{"description_zh": "  一款实用的仓库监控工具。 "}') == "一款实用的仓库监控工具。"
+    with pytest.raises(ValueError):
+        parse_about_result('{"description_zh": ""}')
+    with pytest.raises(ValueError):
+        parse_about_result("not json")
+    # 纯英文输出（疑似未翻译）必须拦截
+    with pytest.raises(ValueError):
+        validate_about_translation("A useful tool for Windows and macOS.", "A useful tool for Windows.")
+    # 含中文且保留专有名词时通过
+    validate_about_translation(
+        "A useful tool for Windows and macOS.",
+        "一款适用于 Windows 与 macOS 的实用工具。",
+    )
 
 
 def test_parse_packages_filters_configured_targets_and_labels() -> None:
