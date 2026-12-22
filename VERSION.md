@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.19.1**（dev-dev 分支，0.19.x 开发线）
+当前版本：**0.19.2**（dev-dev 分支，0.19.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -29,7 +29,7 @@
 > 版本概要，`0.16.2` 分组支持上移/下移排序、项目图标支持官网抓取/图片链接/本地上传/Iconify 图标库，
 > 仓库新增官网地址与卡片跳转图标，`0.17.2` 分组与仓库卡片均用上下箭头单步排序并写入固定发布工作流，
 > `0.18.2` 修复版本号规则重置导致的最近版本/时间线错位），版本号提升至 `0.19.0` 并推送远端触发
-> GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.19.2` 继续本地步进（不推送）。
+> GitHub Actions；GHCR 镜像公开可匿名拉取；`dev-dev` 从 `0.19.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -110,6 +110,18 @@
 ## 版本变更记录
 
 ### 0.19.x（当前开发线）
+
+- **0.19.2**（dev-dev）：**登录密码与 TOTP 输入框兼容 Bitwarden 自动填充**。
+
+  · 资料确认：Bitwarden 浏览器扩展通过内嵌自动填充菜单支持登录凭据与 TOTP（需已启用内嵌菜单、
+    登录项保存了站点 URI 与 TOTP 密钥）；TOTP 字段应使用标准 `autocomplete="one-time-code"`，
+    登录密码字段使用 `autocomplete="current-password"`；字段识别依赖真实 `<input>` 上的
+    `autocomplete`/`name`/`id`/`inputmode` 等属性；
+  · 根因：Naive UI 的 `n-input` 不会把 `autocomplete`、`inputmode` 透传到内部 `<input>`，这些属性
+    实际落在组件外层 `div`，导致 Bitwarden 无法识别登录页密码框与 TOTP 框；
+  · 修复：登录页密码框、登录页 TOTP 框与全局二次验证 TOTP 模态改用 `:input-props` 直接绑定真实
+    `<input>`，补齐 `name`、`id`、`autocomplete`、`inputmode`、`pattern`、`aria-label` 等标记；
+  · 验证：前端 `vue-tsc` 与 Vite build 通过，构建产物确认字段属性进入真实 input 配置；版本 0.19.2。
 
 - **0.19.1**（dev-dev）：**0.19.0 发布与版本号规则重置错位修复验证**。
 

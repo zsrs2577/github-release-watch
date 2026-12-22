@@ -16,6 +16,7 @@
 - **报告与搜索**：仓库 changelog、按日报告（Markdown 下载）、SQLite FTS5 全文搜索。
 - **设置页**：仓库/调度、GitHub OAuth、LLM、待审自动通过、认证与会话、站点与网络等全部参数分组配置；右侧悬浮目录快速跳转；密钥只写；敏感字段需 TOTP 二次验证。
 - **认证**：管理员密码（首次自动生成、可用环境变量覆盖）+ TOTP；会话 Cookie、CSRF、elevate、登录限速、审计日志。
+- **密码管理器兼容**：登录密码与 TOTP 输入框提供标准 `autocomplete`/`name`/`id` 标记，支持 Bitwarden 内嵌自动填充与 TOTP 填充。
 - **部署**：GitHub Actions 测试并构建多阶段镜像推送 GHCR；`docker compose` 只拉取远端镜像运行；应用自身托管前端，是标准 HTTP 服务，HTTPS/反代交给外部独立进程。
 
 ## 技术栈

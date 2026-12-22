@@ -58,8 +58,16 @@ async function submit(): Promise<void> {
         v-model:value="code"
         placeholder="6 位数字验证码"
         maxlength="6"
-        inputmode="numeric"
-        autocomplete="one-time-code"
+        :input-props="{
+          id: 'elevate-totp',
+          name: 'totp',
+          autocomplete: 'one-time-code',
+          inputmode: 'numeric',
+          pattern: '[0-9]*',
+          autocapitalize: 'off',
+          spellcheck: false,
+          'aria-label': 'TOTP verification code',
+        }"
         size="large"
         :disabled="elevate.submitting"
         @keyup.enter="submit"

@@ -272,6 +272,8 @@ github-release-watch/
 4. 成功创建会话：32 字节随机 token，数据库只存 `sha256(token)`；Cookie 名 `rw_session`，`HttpOnly; SameSite=Lax; Path=/`，`Secure` 按 `cookie_secure` 与对外协议决定；返回 `csrf_token`。
 5. 登录成功即设置 `elevated_until = now + elevate_minutes`。
 
+登录页管理员密码框与全局 TOTP 模态通过 Naive UI `input-props` 把 `autocomplete`、`name`、`id`、`inputmode` 等属性绑定到真实 `<input>`（`current-password` / `one-time-code`），便于 Bitwarden 等密码管理器识别并内嵌自动填充；直接写在 `n-input` 上的同名属性只会落到外层 `div`，不会被识别。
+
 ### 7.2 会话、CSRF 与 elevate
 
 - 会话 `expires_at` 滑动续期（活跃时延长至 `session_days`），`absolute_expires_at` 上限 `session_max_days`；`logout` 撤销当前会话，`logout-all` 撤销全部。
