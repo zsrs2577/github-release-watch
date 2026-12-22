@@ -93,13 +93,23 @@ function removeTarget(index: number): void {
 }
 .target-row {
   display: grid;
-  grid-template-columns: minmax(180px, 1.4fr) minmax(130px, 1fr) minmax(130px, 1fr) auto;
+  grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr) minmax(0, 1fr) auto;
   gap: 8px;
   align-items: center;
+}
+.target-row > * {
+  min-width: 0;
+}
+.target-row :deep(.n-input),
+.target-row :deep(.n-select) {
+  width: 100%;
 }
 @media (max-width: 760px) {
   .target-row {
     grid-template-columns: 1fr;
+  }
+  .target-row > :last-child {
+    justify-self: start;
   }
 }
 </style>
