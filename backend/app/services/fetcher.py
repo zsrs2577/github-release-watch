@@ -28,6 +28,7 @@ class FetchPermanentError(Exception):
 
 
 MISSING_BODY_ERROR_PREFIX = "正文为空："
+PACKAGES_BACKFILL_LIMIT = 3
 
 
 def reset_refetch_attempts(db: Session, repo_id: int, *, release_id: int | None = None) -> int:
@@ -520,6 +521,13 @@ def process_fetch_result(
             continue
         seen_package_ids.add(release.id)
         unique_packages.append(release)
+    created_ids = {release.id for release in created}
+    existing_packages = [release for release in unique_packages if release.id not in created_ids]
+    existing_packages.sort(key=_recency_key, reverse=True)
+    unique_packages = [release for release in unique_packages if release.id in created_ids] + existing_packages[
+        :PACKAGES_BACKFILL_LIMIT
+    ]
+    packages_meta["backfill_limit"] = PACKAGES_BACKFILL_LIMIT
     if unique_packages:
         if not llm_ok:
             packages_meta["skipped_reason"] = "llm_not_configured"
