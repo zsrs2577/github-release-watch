@@ -72,10 +72,17 @@ function booleanValue(): boolean {
 function targetValue(): PackageTarget[] {
   return Array.isArray(props.value) ? props.value : []
 }
+
+/** 目标列表与多行文本需要整行宽度，不能塞进右侧窄控制列。 */
+const isWideControl = computed(() => props.def.control === 'targets' || props.def.control === 'textarea')
 </script>
 
 <template>
-  <div :id="anchorId" class="setting-item" :class="{ 'setting-item--changed': changed }">
+  <div
+    :id="anchorId"
+    class="setting-item"
+    :class="{ 'setting-item--changed': changed, 'setting-item--wide': isWideControl }"
+  >
     <div class="setting-item-info">
       <div class="setting-item-label">
         <span>{{ def.label }}</span>

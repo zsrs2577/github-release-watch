@@ -1981,6 +1981,15 @@ button {
   border-radius: 8px;
 }
 
+/* 目标列表、多行文本等宽控件：信息与控件上下排列，占满整行。 */
+.setting-item--wide {
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.setting-item--wide .setting-item-control {
+  padding-top: 0;
+}
+
 .setting-item-info {
   min-width: 0;
 }
