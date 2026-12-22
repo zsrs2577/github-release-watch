@@ -417,7 +417,7 @@ onMounted(() => {
         </n-card>
       </div>
 
-      <div class="overview-grid mt-16">
+      <div class="repo-extra-stack mt-16">
         <n-card title="GitHub 简介" size="small" :bordered="true">
           <template #header-extra>
             <a class="link small" :href="repo.url" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
@@ -581,6 +581,11 @@ onMounted(() => {
 </template>
 
 <style scoped>
+.repo-extra-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
 .about-description {
   margin: 0 0 10px;
   line-height: 1.65;

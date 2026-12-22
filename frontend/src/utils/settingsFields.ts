@@ -1,5 +1,7 @@
-export type FieldControl = 'number' | 'switch' | 'select' | 'text' | 'textarea'
-export type SettingsFormValue = string | number | boolean | null
+import type { PackageTarget } from '../api/types'
+
+export type FieldControl = 'number' | 'switch' | 'select' | 'text' | 'textarea' | 'targets'
+export type SettingsFormValue = string | number | boolean | PackageTarget[] | null
 
 export interface SettingFieldDef {
   key: string
@@ -20,7 +22,7 @@ export interface SettingFieldDef {
 }
 
 export interface SettingGroupDef {
-  key: 'repo' | 'github' | 'llm' | 'review' | 'auth' | 'misc'
+  key: 'repo' | 'github' | 'llm' | 'packages' | 'review' | 'auth' | 'misc'
   title: string
   description: string
   fields: SettingFieldDef[]
@@ -326,6 +328,21 @@ export const settingGroups: SettingGroupDef[] = [
     ],
   },
   {
+    key: 'packages',
+    title: '安装包目标',
+    description:
+      '配置从 GitHub Release 资产里挑选哪些平台/架构的安装包。默认是 Windows x64 与 Ubuntu/Debian x86_64；可以继续添加其他目标，LLM 会在标签中完整写出目标名称。',
+    fields: [
+      {
+        key: 'package_targets',
+        label: '目标平台与架构',
+        control: 'targets',
+        description:
+          '只挑选与目标 platform + arch 完全匹配的安装包/便携包；忽略源码、校验和、SBOM、调试符号等。修改后对新抓取的 release 生效；需要重新分类已有版本时，可重置其 packages。',
+      },
+    ],
+  },
+  {
     key: 'review',
     title: '待审与自动通过',
     description:
@@ -470,6 +487,20 @@ export function validateFieldValue(def: SettingFieldDef, value: SettingsFormValu
     if (typeof value !== 'string' || !value) return `请选择「${def.label}」`
     if (def.options && !def.options.some((option) => option.value === value)) {
       return `「${def.label}」取值无效`
+    }
+    return null
+  }
+  if (def.control === 'targets') {
+    if (!Array.isArray(value)) return `「${def.label}」必须是目标列表`
+    if (value.length === 0) return `「${def.label}」至少需要配置一个目标`
+    if (value.length > 12) return `「${def.label}」最多配置 12 个目标`
+    const platforms = new Set(['windows', 'linux', 'macos', 'other'])
+    const arches = new Set(['x64', 'x86', 'arm64', 'universal', 'unknown'])
+    for (const [index, target] of value.entries()) {
+      if (!target.label?.trim()) return `第 ${index + 1} 个目标缺少显示名`
+      if (target.label.trim().length > 80) return `第 ${index + 1} 个目标显示名过长`
+      if (!platforms.has(target.platform)) return `第 ${index + 1} 个目标平台无效`
+      if (!arches.has(target.arch)) return `第 ${index + 1} 个目标架构无效`
     }
     return null
   }

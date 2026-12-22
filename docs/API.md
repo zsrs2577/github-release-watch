@@ -92,6 +92,10 @@
     "llm_price_input_per_million": 0,
     "llm_price_output_per_million": 0,
     "llm_proxy": "",
+    "package_targets": [
+      {"label": "Windows x64", "platform": "windows", "arch": "x64"},
+      {"label": "Ubuntu/Debian x86_64", "platform": "linux", "arch": "x64"}
+    ],
     "review_auto_approve_enabled": false,
     "review_auto_approve_min_confidence": "high",
     "review_auto_approve_skip_high_risk": true,

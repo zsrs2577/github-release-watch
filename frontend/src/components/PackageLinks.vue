@@ -10,7 +10,7 @@ defineProps<{
 
 const platformLabels: Record<string, string> = {
   windows: 'Windows',
-  linux: 'Linux',
+  linux: 'Ubuntu/Debian',
   macos: 'macOS',
   other: '其他',
 }

@@ -1,7 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { NInput, NInputNumber, NSelect, NSwitch, NTag } from 'naive-ui'
+import PackageTargetsEditor from '../PackageTargetsEditor.vue'
 import type { SettingFieldDef, SettingsFormValue } from '../../utils/settingsFields'
+import type { PackageTarget } from '../../api/types'
 
 const props = withDefaults(
   defineProps<{
@@ -32,6 +34,7 @@ function formatDefault(value: SettingsFormValue | undefined, def: SettingFieldDe
   if (typeof value === 'boolean') return value ? '开启' : '关闭'
   if (typeof value === 'number') return String(value)
   if (value === '') return '（空）'
+  if (Array.isArray(value)) return `${value.length} 个目标`
   const option = def.options?.find((item) => item.value === value)
   return option?.label ?? value
 }
@@ -64,6 +67,10 @@ function stringValue(): string {
 
 function booleanValue(): boolean {
   return typeof props.value === 'boolean' ? props.value : false
+}
+
+function targetValue(): PackageTarget[] {
+  return Array.isArray(props.value) ? props.value : []
 }
 </script>
 
@@ -105,6 +112,12 @@ function booleanValue(): boolean {
         :disabled="disabled"
         @update:value="(next: string | number | null) => emit('update:value', next === null ? null : String(next))"
       />
+      <PackageTargetsEditor
+        v-else-if="def.control === 'targets'"
+        :value="targetValue()"
+        :disabled="disabled"
+        @update:value="(next: PackageTarget[]) => emit('update:value', next)"
+      />
       <n-input
         v-else-if="def.control === 'textarea'"
         type="textarea"
@@ -122,7 +135,7 @@ function booleanValue(): boolean {
         clearable
         @update:value="(next: string) => emit('update:value', next)"
       />
-      <p v-if="def.placeholder && def.control !== 'number' && def.control !== 'switch' && def.control !== 'select' && def.control !== 'textarea'" class="setting-placeholder muted small">
+      <p v-if="def.placeholder && def.control !== 'number' && def.control !== 'switch' && def.control !== 'select' && def.control !== 'textarea' && def.control !== 'targets'" class="setting-placeholder muted small">
         示例：{{ def.placeholder }}
       </p>
     </div>

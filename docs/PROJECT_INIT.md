@@ -237,6 +237,7 @@ github-release-watch/
 | `llm_price_input_per_million` | 0 | 可选，美元/百万输入 token |
 | `llm_price_output_per_million` | 0 | 可选，美元/百万输出 token |
 | `llm_proxy` | 空（敏感） | LLM 请求代理 |
+| `package_targets` | Windows x64、Ubuntu/Debian x86_64 | 安装包目标列表；每项含 `label`/`platform`/`arch`，最多 12 个；LLM 只挑选匹配目标的资产，标签写出完整目标名 |
 
 **待审与自动通过**
 
@@ -408,7 +409,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 复核：`draft` → 编辑 → `approved` / `rejected`；`reaudit` 重新入队；失败可重试；单条操作无需 elevate，批量操作需要 elevate。通过后的版本才进入 changelog 与日报。
 - 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、审核结果无错误、有非空原文与草稿、置信度达到门槛且无活动重审任务，直接转为 `approved` 并写入 `review_note`；项目自身的 breaking/security/major 风险标记不参与判断；原文正文为空的版本一律不自动通过；保存自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
-- 安装包挑选：`discover_releases_api` 解析 release 的 `assets`（id/name/url/size/content_type/label）写入 `releases.assets_json`；仓库 About 通过 `GET /repos/{owner}/{repo}` 写入 `repos.about_json`。新版本、资产变化或缺少 `packages_json` 时，抓取任务入队 `release_packages` 任务；历史版本首次最多补最新 3 个，新版本全部处理；`packages_v1` 提示词只让 LLM 返回 `asset_id` 与平台/架构/类型/中文标签（只挑 Windows x64 与 Debian/Linux x86/x86_64），程序再按 `asset_id` 回填 GitHub 原始 `browser_download_url`，不下载、不转存，也不接受模型返回的 URL。没有匹配包时保存空数组；`packages_json` 为 `null` 表示尚未分类。仓库页“最新安装包”取按发布时间倒序第一个 `packages_json` 非空的版本；版本详情页展示该版本自己的 `packages_json`。
+- 安装包挑选：`discover_releases_api` 解析 release 的 `assets`（id/name/url/size/content_type/label）写入 `releases.assets_json`；仓库 About 通过 `GET /repos/{owner}/{repo}` 写入 `repos.about_json`。新版本、资产变化或缺少 `packages_json` 时，抓取任务入队 `release_packages` 任务；历史版本首次最多补最新 3 个，新版本全部处理；`packages_v1` 提示词读取 `package_targets` 设置，只让 LLM 返回目标 `platform + arch` 匹配的 `asset_id` 与类型/中文标签，程序再按 `asset_id` 回填 GitHub 原始 `browser_download_url`，并再次校验目标；不下载、不转存，也不接受模型返回的 URL。默认目标为 Windows x64 与 Ubuntu/Debian x86_64，标签会完整写出目标名。没有匹配包时保存空数组；`packages_json` 为 `null` 表示尚未分类。仓库页“最新安装包”取按发布时间倒序第一个 `packages_json` 非空的版本；版本详情页展示该版本自己的 `packages_json`。
 - 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
 - 日报：按设置时区，把 `published_at` 落在该日期（无发布时间时用抓取日期）的已通过版本汇总成 `# 发布报告 · YYYY-MM-DD` Markdown；可查看与下载。
@@ -433,9 +434,9 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - `/login`：管理员密码 + TOTP 登录；错误/限速提示。
 - `/` 总览：仓库数、待审数、失败数、调度器状态、最近运行、下一检查时间。
 - `/repos`：仓库列表按分组展示（分组标题行左侧折叠、右侧上下箭头排序与删除分组；「未分组」为系统分组，不可删除但可排序），新增/编辑/停用/删除、手动检查、状态与下次检查；每张仓库卡片底部新增 ↑/↓ 箭头，在同一分组内一次上移/下移一位并持久化（边界置灰）；编辑换分组时追加到目标分组末尾，删除分组时按原顺序追加到未分组末尾；新增/编辑仓库可设置分组、官网地址与项目图标；图标设置弹窗支持官网自动抓取 favicon、图片链接下载缓存、本地上传与 Iconify 图标库搜索四种方式，并支持后续改链接重导、移除；卡片仓库名旁显示官网跳转小图标，项目图标在导入后显示在仓库名与 `owner/repo` 左侧；卡片不再展示渠道/来源/间隔/基线/代理配置标签行，这些字段在编辑弹窗查看。SVG 图标清洗会把安全的 `<style>` 类规则与内联 `style` 转换为 `fill`/`stroke` 等呈现属性后再移除样式标签，保留原图颜色；旧版本导入的 SVG 图标如已丢失颜色，需要重新导入。
-- `/repos/:id`：仓库信息、配置摘要、回填（elevate）、版本时间线（状态/搜索/分页；每条内嵌小字号「版本概要」便于快速判断是否进入详情）、changelog 下载。
+- `/repos/:id`：仓库信息、配置摘要、GitHub 简介（About 描述/官网/topics/Star/Fork/许可证）、最新一个有安装包的版本、回填（elevate）、版本时间线（状态/搜索/分页；每条内嵌小字号「版本概要」便于快速判断是否进入详情）、changelog 下载。
 - `/review`：待审队列（draft + failed），多选批量通过/驳回/重审（elevate），高风险标红并禁止批量通过。
-- `/versions/:id`：原文与中文草稿/定稿对照、Markdown 渲染（DOMPurify、禁止远程图片）、编辑/通过/驳回/重审、置信度/风险/证据展示、GitHub 发布页链接。
+- `/versions/:id`：版本概要下的安装包（原始 GitHub 下载链接，点击跳转/右键复制）、原文与中文草稿/定稿对照、Markdown 渲染（DOMPurify、禁止远程图片）、编辑/通过/驳回/重审、置信度/风险/证据展示、GitHub 发布页链接。
 - `/reports`、`/reports/:date`：日报列表/详情/下载。
 - `/search`：全文��索，仓库/日期筛选。
 - `/runs`：抓取运行记录（错误、触发方式、延迟数）与审核任务记录（任务 ID、关联版本、状态、尝试次数、最近错误）。

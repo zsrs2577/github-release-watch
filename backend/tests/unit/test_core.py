@@ -29,6 +29,7 @@ from app.schemas.audit import (
     parse_cached_result,
     render_draft_md,
 )
+from app.schemas.packages import parse_packages_result
 from app.services import fetcher, github, search
 from app.services.settings import validate_llm_base_url
 
@@ -376,8 +377,55 @@ def test_logging_redaction_and_file(tmp_path: Path) -> None:
     assert "测试日志" in content
 
 
+def test_parse_packages_filters_configured_targets_and_labels() -> None:
+    assets = [
+        {
+            "id": 1,
+            "name": "App-Setup.exe",
+            "url": "https://github.com/acme/app/releases/download/v1/App-Setup.exe",
+            "size": 100,
+        },
+        {
+            "id": 2,
+            "name": "App.dmg",
+            "url": "https://github.com/acme/app/releases/download/v1/App.dmg",
+            "size": 200,
+        },
+    ]
+    content = json.dumps(
+        {
+            "packages": [
+                {
+                    "asset_id": 1,
+                    "label": "安装包",
+                    "platform": "windows",
+                    "arch": "x64",
+                    "kind": "installer",
+                },
+                {
+                    "asset_id": 2,
+                    "label": "macOS 包",
+                    "platform": "macos",
+                    "arch": "arm64",
+                    "kind": "installer",
+                },
+            ]
+        },
+        ensure_ascii=False,
+    )
+    packages = parse_packages_result(
+        content,
+        assets,
+        targets=[{"label": "Windows x64", "platform": "windows", "arch": "x64"}],
+    )
+    assert len(packages) == 1
+    assert packages[0]["asset_id"] == 1
+    assert packages[0]["label"] == "Windows x64 安装包"
+    assert packages[0]["url"] == assets[0]["url"]
+
+
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 46
+    assert len(SETTING_KEYS) == 47
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES
