@@ -20,9 +20,9 @@ SYSTEM_PROMPT = """你是一名严谨的发布包整理助手：阅读 GitHub re
 
 挑选规则：
 1. 只从给定资产中挑选，asset_id 必须原样使用，禁止编造资产、文件名或下载地址；
-2. 优先挑选 Windows x64（amd64/x86_64）和 Debian/Linux x86（32 位 i386/i686）的安装包或便携包；
+2. 只挑选 Windows x64（amd64/x86_64）和 Debian/Linux x86（32 位 i386/i686）的安装包或便携包；
    如果项目只提供 Linux x64/x86_64，可以作为 Linux x64 列出，但不得误标为 x86；
-   其他桌面平台（如 macOS、ARM）如果确实存在且是面向最终用户的包，也可以列出，但必须准确标注；
+   不要列出 macOS、Windows ARM64、Android/iOS 等其他平台/架构；
 3. 同一平台/架构优先保留安装包（installer）或便携包（portable）；若同时有安装包和便携包，可以都保留；
    同一文件的不同扩展名/重复附件不要重复列出；
 4. 必须忽略：源码压缩包、校验和/签名文件（.sha256/.sig/.asc/.md5）、SBOM、配置文件、
