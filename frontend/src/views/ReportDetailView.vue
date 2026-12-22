@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NCollapse, NCollapseItem, NEmpty, NSpin } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import MarkdownView from '../components/MarkdownView.vue'
@@ -9,8 +9,10 @@ import { reportsApi } from '../api/endpoints'
 import type { ReportDetail } from '../api/types'
 import { errorText, notifyError, notifySuccess } from '../utils/feedback'
 import { formatDateTime, formatNumber } from '../utils/format'
+import { goBackOr } from '../utils/navigation'
 
 const route = useRoute()
+const router = useRouter()
 
 const date = computed(() => String(route.params.date ?? ''))
 const report = ref<ReportDetail | null>(null)
@@ -99,7 +101,7 @@ onMounted(() => {
     <div v-else-if="notFound" class="empty-card">
       <n-empty :description="`${date} 暂无日报（该日期没有审核通过的版本）`">
         <template #extra>
-          <n-button type="primary" @click="$router.push({ name: 'reports' })">返回日报列表</n-button>
+          <n-button type="primary" @click="goBackOr(router, { name: 'reports' })">返回</n-button>
         </template>
       </n-empty>
     </div>

@@ -2,6 +2,7 @@
 import { NButton, NIcon } from 'naive-ui'
 import { ArrowBackOutline } from '@vicons/ionicons5'
 import { useRouter, type RouteLocationRaw } from 'vue-router'
+import { goBackOr, previousInAppPath } from '../utils/navigation'
 
 const props = defineProps<{
   title: string
@@ -11,13 +12,10 @@ const props = defineProps<{
 }>()
 
 const router = useRouter()
+const hasHistory = previousInAppPath() !== null
 
 function goBack(): void {
-  if (props.backTo) {
-    void router.push(props.backTo)
-  } else {
-    router.back()
-  }
+  goBackOr(router, props.backTo ?? { name: 'overview' })
 }
 </script>
 
@@ -28,7 +26,7 @@ function goBack(): void {
         <template #icon>
           <n-icon><ArrowBackOutline /></n-icon>
         </template>
-        {{ backLabel ?? '返回' }}
+        {{ hasHistory ? '返回' : (backLabel ?? '返回') }}
       </n-button>
       <div class="page-header-titles">
         <h1 class="page-title">{{ title }}</h1>

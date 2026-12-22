@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 import { settingsApi } from '../api/endpoints'
 import type { GitHubOAuthStatus } from '../api/types'
 import { copyText, notifySuccess, notifyWarning } from '../utils/feedback'
+import { goBackOr } from '../utils/navigation'
 
 const router = useRouter()
 const origin = window.location.origin.replace(/\/+$/, '')
@@ -31,6 +32,10 @@ onMounted(async () => {
 
 function goSettings(): void {
   void router.push({ name: 'settings' })
+}
+
+function goBack(): void {
+  goBackOr(router, { name: 'settings' })
 }
 
 async function copyCallback(): Promise<void> {
@@ -403,7 +408,7 @@ async function copyCallback(): Promise<void> {
 
     <div class="guide-cta">
       <n-button type="primary" @click="goSettings">去设置填写 Client ID / Client Secret</n-button>
-      <n-button @click="goSettings">返回设置</n-button>
+      <n-button @click="goBack">返回</n-button>
     </div>
   </div>
 </template>
