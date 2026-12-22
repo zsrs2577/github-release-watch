@@ -152,11 +152,20 @@ def delete_repo_group(
     fallback = default_group(db)
     name = group.name
     now = utcnow()
-    moved = db.execute(
-        update(Repo)
+    group_repos = db.execute(
+        select(Repo)
         .where(Repo.group_id == group.id)
-        .values(group_id=fallback.id, updated_at=now)
-    ).rowcount or 0
+        .order_by(Repo.sort_order.asc(), Repo.id.asc())
+    ).scalars().all()
+    fallback_max = db.execute(
+        select(func.max(Repo.sort_order)).where(Repo.group_id == fallback.id)
+    ).scalar()
+    next_order = (int(fallback_max) + 1) if fallback_max is not None else 0
+    for offset, item in enumerate(group_repos):
+        item.group_id = fallback.id
+        item.sort_order = next_order + offset
+        item.updated_at = now
+    moved = len(group_repos)
     db.delete(group)
     db.flush()
     audit_service.audit_event(

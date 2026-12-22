@@ -213,6 +213,7 @@ export interface LatestRelease {
 export interface RepoSummary {
   id: number
   group_id: number | null
+  sort_order: number
   name: string
   url: string
   owner: string

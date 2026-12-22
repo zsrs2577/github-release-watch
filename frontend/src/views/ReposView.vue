@@ -72,6 +72,7 @@ const error = ref('')
 const checkingId = ref<number | null>(null)
 const togglingId = ref<number | null>(null)
 const deletingId = ref<number | null>(null)
+const movingRepoKey = ref<string | null>(null)
 
 const modalVisible = ref(false)
 const modalMode = ref<'create' | 'edit'>('create')
@@ -502,6 +503,19 @@ async function moveGroup(group: RepoGroupView, direction: -1 | 1): Promise<void>
   }
 }
 
+async function moveRepo(repo: RepoSummary, direction: 'up' | 'down'): Promise<void> {
+  if (movingRepoKey.value !== null) return
+  movingRepoKey.value = `${repo.id}:${direction}`
+  try {
+    const result = await reposApi.move(repo.id, direction)
+    if (result.moved) await load(true)
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    movingRepoKey.value = null
+  }
+}
+
 function openCreateGroup(): void {
   groupName.value = ''
   groupError.value = ''
@@ -690,17 +704,21 @@ onMounted(() => {
                 size="tiny"
                 quaternary
                 :disabled="groupIndex === 0 || reorderLoading || group.id === null"
+                title="上移分组"
+                aria-label="上移分组"
                 @click="moveGroup(group, -1)"
               >
-                上移
+                ↑
               </n-button>
               <n-button
                 size="tiny"
                 quaternary
                 :disabled="groupIndex === groupedRepos.length - 1 || reorderLoading || group.id === null"
+                title="下移分组"
+                aria-label="下移分组"
                 @click="moveGroup(group, 1)"
               >
-                下移
+                ↓
               </n-button>
               <n-button
                 v-if="group.id !== null && !group.isSystem"
@@ -718,7 +736,7 @@ onMounted(() => {
           </div>
           <div v-show="!isGroupCollapsed(group.key)">
             <div v-if="group.repos.length > 0" class="repo-grid">
-              <article v-for="repo in group.repos" :key="repo.id" class="repo-card">
+              <article v-for="(repo, repoIndex) in group.repos" :key="repo.id" class="repo-card">
             <div class="repo-card-head">
               <div class="repo-card-title">
                 <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
@@ -811,6 +829,28 @@ onMounted(() => {
                 {{ repo.enabled ? '停用' : '启用' }}
               </n-button>
               <n-button size="small" @click="openEdit(repo)">编辑</n-button>
+              <n-button
+                size="small"
+                quaternary
+                :loading="movingRepoKey === `${repo.id}:up`"
+                :disabled="repoIndex === 0 || movingRepoKey !== null"
+                title="上移一位"
+                aria-label="上移一位"
+                @click="moveRepo(repo, 'up')"
+              >
+                ↑
+              </n-button>
+              <n-button
+                size="small"
+                quaternary
+                :loading="movingRepoKey === `${repo.id}:down`"
+                :disabled="repoIndex === group.repos.length - 1 || movingRepoKey !== null"
+                title="下移一位"
+                aria-label="下移一位"
+                @click="moveRepo(repo, 'down')"
+              >
+                ↓
+              </n-button>
               <n-button size="small" type="error" ghost :loading="deletingId === repo.id" :disabled="deletingId !== null && deletingId !== repo.id" @click="handleDelete(repo)">
                 删除
               </n-button>

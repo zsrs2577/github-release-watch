@@ -16,7 +16,7 @@ from ..core.errors import AppError, validation_error
 from ..core.timeutil import utcnow
 from ..core.settings_specs import SENSITIVE_KEYS  # noqa: F401  (保留给未来设置联动)
 from ..db.models import Audit, Release, Repo, RepoGroup, Run
-from ..schemas.requests import RepoCreateRequest, RepoUpdateRequest
+from ..schemas.requests import RepoCreateRequest, RepoMoveRequest, RepoUpdateRequest
 from ..schemas.serializers import (
     repo_detail,
     repo_summary,
@@ -80,6 +80,13 @@ def _resolve_group(db: Session, group_id: int | None) -> RepoGroup:
     return group
 
 
+def _next_repo_sort_order(db: Session, group_id: int) -> int:
+    current = db.execute(
+        select(func.max(Repo.sort_order)).where(Repo.group_id == group_id)
+    ).scalar()
+    return (int(current) + 1) if current is not None else 0
+
+
 def parse_github_url(url: Any) -> tuple[str, str, str]:
     """只接受 ``https://github.com/<owner>/<repo>``（可带尾部 / 或 .git）。"""
 
@@ -132,7 +139,9 @@ def list_repos(
     db: Session = Depends(get_db),
 ) -> dict:
     values = settings_service.get_effective_values(db)
-    repos = db.execute(select(Repo).order_by(Repo.id.asc())).scalars().all()
+    repos = db.execute(
+        select(Repo).order_by(Repo.sort_order.asc(), Repo.id.asc())
+    ).scalars().all()
     return {"items": [repo_summary(db, repo, values) for repo in repos]}
 
 
@@ -159,6 +168,7 @@ def create_repo(
         owner=owner,
         repo=repo_name,
         group_id=group.id,
+        sort_order=_next_repo_sort_order(db, group.id),
         channel=payload.channel or str(values.get("default_channel", "stable")),
         source_strategy=payload.source_strategy or str(values.get("default_source_strategy", "auto")),
         interval_minutes=payload.interval_minutes,
@@ -233,6 +243,50 @@ def get_repo_icon(
     )
 
 
+@router.post("/{repo_id}/move")
+def move_repo(
+    repo_id: int,
+    payload: RepoMoveRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    ip, prefix = audit_context(request)
+    repo = _get_repo(db, repo_id)
+    siblings = db.execute(
+        select(Repo)
+        .where(Repo.group_id == repo.group_id)
+        .order_by(Repo.sort_order.asc(), Repo.id.asc())
+    ).scalars().all()
+    current_index = next((index for index, item in enumerate(siblings) if item.id == repo.id), None)
+    if current_index is None:
+        raise AppError(404, "NOT_FOUND", "仓库不存在")
+    delta = -1 if payload.direction == "up" else 1
+    target_index = current_index + delta
+    if target_index < 0 or target_index >= len(siblings):
+        return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    siblings.insert(target_index, siblings.pop(current_index))
+    now = utcnow()
+    for order, item in enumerate(siblings):
+        if item.sort_order != order:
+            item.sort_order = order
+            item.updated_at = now
+    audit_service.audit_event(
+        db,
+        "repo.move",
+        result="success",
+        target=repo.url,
+        detail={
+            "direction": payload.direction,
+            "group_id": repo.group_id,
+            "position": target_index + 1,
+        },
+        ip=ip,
+        session_id=prefix,
+    )
+    db.commit()
+    return {"moved": True, "repo_id": repo.id, "position": target_index + 1}
+
+
 @router.patch("/{repo_id}")
 def update_repo(
     repo_id: int,
@@ -301,6 +355,7 @@ def update_repo(
         group = _resolve_group(db, payload.group_id)
         new_group_id = group.id
         if new_group_id != repo.group_id:
+            repo.sort_order = _next_repo_sort_order(db, new_group_id)
             repo.group_id = new_group_id
             changed.append("group_id")
     if "icon_data" in provided and payload.icon_data is not None:

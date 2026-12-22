@@ -298,7 +298,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 | 表 | 关键字段 |
 |---|---|
 | `repo_groups` | id, name UNIQUE（≤50 字符）, sort_order, is_system（系统分组「未分组」不可删，迁移 v6 创建）, created_at, updated_at |
-| `repos` | id, group_id FK(repo_groups, ON DELETE SET NULL), name, url UNIQUE, owner, repo, channel, source_strategy, interval_minutes NULL（空=全局默认）, baseline_entries NULL（空=全局默认）, proxy_mode(inherit/proxy/direct), enabled, icon_mime NULL, icon_data BLOB NULL, icon_source_type NULL, icon_source_url NULL, homepage_url NULL, last_version, last_checked_at, last_success_at, next_check_at, last_error, created_at, updated_at |
+| `repos` | id, group_id FK(repo_groups, ON DELETE SET NULL), sort_order（分组内顺序）, name, url UNIQUE, owner, repo, channel, source_strategy, interval_minutes NULL（空=全局默认）, baseline_entries NULL（空=全局默认）, proxy_mode(inherit/proxy/direct), enabled, icon_mime NULL, icon_data BLOB NULL, icon_source_type NULL, icon_source_url NULL, homepage_url NULL, last_version, last_checked_at, last_success_at, next_check_at, last_error, created_at, updated_at |
 | `releases` | id, repo_id FK, version, published_at, is_prerelease, source_url, raw_body, raw_hash, body_source(api/atom/changelog/tags/none), is_baseline, fetched_at；`UNIQUE(repo_id, version)`；索引 `(repo_id, published_at DESC)` |
 | `audits` | id, release_id UNIQUE FK, prompt_version, model, draft_json, draft_md, final_md, status(draft/approved/rejected/failed), confidence, high_risk, risk_flags_json, tokens_in, tokens_out, cost_usd, error, review_note, reviewed_at, created_at, updated_at |
 | `runs` | id, repo_id, trigger(schedule/manual/backfill), started_at, finished_at, status(success/partial/error/unchanged), route, fetched_count, new_count, deferred_count, error, meta_json |
@@ -428,7 +428,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - `/login`：管理员密码 + TOTP 登录；错误/限速提示。
 - `/` 总览：仓库数、待审数、失败数、调度器状态、最近运行、下一检查时间。
-- `/repos`：仓库列表按分组展示（分组标题行左侧折叠、右侧上移/下移排序与删除分组；「未分组」为系统分组，不可删除但可排序），新增/编辑/停用/删除、手动检查、状态与下次检查；新增/编辑仓库可设置分组、官网地址与项目图标；图标设置弹窗支持官网自动抓取 favicon、图片链接下载缓存、本地上传与 Iconify 图标库搜索四种方式，并支持后续改链接重导、移除；卡片仓库名旁显示官网跳转小图标，卡片右侧在导入后显示图标；卡片不再展示渠道/来源/间隔/基线/代理配置标签行，这些字段在编辑弹窗查看。
+- `/repos`：仓库列表按分组展示（分组标题行左侧折叠、右侧上下箭头排序与删除分组；「未分组」为系统分组，不可删除但可排序），新增/编辑/停用/删除、手动检查、状态与下次检查；每张仓库卡片底部新增 ↑/↓ 箭头，在同一分组内一次上移/下移一位并持久化（边界置灰）；编辑换分组时追加到目标分组末尾，删除分组时按原顺序追加到未分组末尾；新增/编辑仓库可设置分组、官网地址与项目图标；图标设置弹窗支持官网自动抓取 favicon、图片链接下载缓存、本地上传与 Iconify 图标库搜索四种方式，并支持后续改链接重导、移除；卡片仓库名旁显示官网跳转小图标，卡片右侧在导入后显示图标；卡片不再展示渠道/来源/间隔/基线/代理配置标签行，这些字段在编辑弹窗查看。
 - `/repos/:id`：仓库信息、配置摘要、回填（elevate）、版本时间线（状态/搜索/分页；每条内嵌小字号「版本概要」便于快速判断是否进入详情）、changelog 下载。
 - `/review`：待审队列（draft + failed），多选批量通过/驳回/重审（elevate），高风险标红并禁止批量通过。
 - `/versions/:id`：原文与中文草稿/定稿对照、Markdown 渲染（DOMPurify、禁止远程图片）、编辑/通过/驳回/重审、置信度/风险/证据展示、GitHub 发布页链接。
@@ -515,5 +515,5 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - prompt 版本化，任何审核规则变更递增 `prompt_version`。
 - 数据库结构变更必须通过 `migrations/`，升级前备份。
 - 密钥、TOTP、密码不得出现在日志、错误消息、提交历史与任何 API 响应中。
-- 版本号按 [VERSION.md](../VERSION.md) 四处同步；`dev-dev` 是唯一活跃开发分支，`dev` 仅合并与版本提升，推送需用户确认。
+- 版本号按 [VERSION.md](../VERSION.md) 四处同步；`dev-dev` 是唯一活跃开发分支，`dev` 仅合并与版本提升；推送与 CI/CD 发布为已获长期授权的固定工作流（见 [DEVELOPMENT.md](DEVELOPMENT.md) 8.3），不再逐次确认。
 - 部署镜像只在 GitHub Actions 构建；本地测试优先使用 `uv run` 与远端拉取镜像，不在本地 `docker build`。

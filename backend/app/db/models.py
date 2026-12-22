@@ -49,6 +49,7 @@ class Repo(Base):
     group_id: Mapped[int | None] = mapped_column(
         ForeignKey("repo_groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
+    sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     owner: Mapped[str] = mapped_column(String(255), nullable=False)

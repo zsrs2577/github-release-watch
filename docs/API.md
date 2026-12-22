@@ -221,6 +221,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 {
   "id": 1,
   "group_id": 1,
+  "sort_order": 0,
   "name": "DeepSeek Harness",
   "url": "https://github.com/deepseek-ai/deepseek-harness",
   "owner": "deepseek-ai",
@@ -254,7 +255,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 指向所属分组，默认是系统分组「未分组」；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址；`icon_source_type` 为 `upload|url|website|library`（旧数据或未设置图标时为 `null`），`icon_source_url` 为原图片链接/官网地址/图标库图标链接；`homepage_url` 为仓库官网地址。
+`interval_minutes`、`baseline_entries` 为 `null` 表示跟随全局设置；`effective_*` 为解析后的实际值。`latest_release` 可为 `null`。`pending_reviews` 为该仓库当前 draft/failed 审核数。`group_id` 指向所属分组，默认是系统分组「未分组」；`sort_order` 为分组内排序值（升序，列表按 `sort_order, id` 返回）；`icon_url` 为 `null` 表示未导入项目图标，导入后指向带内容哈希的图标地址；`icon_source_type` 为 `upload|url|website|library`（旧数据或未设置图标时为 `null`），`icon_source_url` 为原图片链接/官网地址/图标库图标链接；`homepage_url` 为仓库官网地址。
 
 ### RepoDetail
 
@@ -270,12 +271,13 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 | 方法 路径 | 说明 | 权限 |
 |---|---|---|
-| GET `/api/repos` | `{"items": RepoSummary[]}`，按创建顺序/名称 | 会话 |
+| GET `/api/repos` | `{"items": RepoSummary[]}`，按 `sort_order, id` 升序 | 会话 |
 | POST `/api/repos` | 新增仓库 | 会话 + CSRF；重复 409 `REPO_EXISTS` |
 | GET `/api/repos/{id}` | `RepoDetail` | 会话 |
 | PATCH `/api/repos/{id}` | 修改名称/渠道/来源策略/间隔/基线/proxy_mode/enabled（URL 不可改） | 会话 + CSRF |
 | DELETE `/api/repos/{id}` | 删除仓库及其 releases/audits/runs/相关 jobs | 会话 + CSRF + elevate |
 | POST `/api/repos/{id}/check` | 立即检查（入队或复用已有 fetch 任务） | 会话 + CSRF |
+| POST `/api/repos/{id}/move` | 同分组内单步排序：body `{"direction": "up|down"}`；返回 `{"moved","repo_id","position"}`，已在边界时 `moved:false` | 会话 + CSRF |
 | POST `/api/repos/{id}/backfill` | 彻底重新获取：重置正文缺失自动重试计数、重新抓取补全正文并为缺失/失败审核补队 | 会话 + CSRF + elevate |
 | GET `/api/repos/{id}/icon` | 读取仓库项目图标（BLOB，带 `Cache-Control: private, max-age=31536000, immutable`） | 会话 |
 | GET `/api/repos/{id}/versions` | 版本分页 | 会话 |
@@ -288,7 +290,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | GET `/api/repo-groups` | `{"items": [{"id","name","sort_order","is_system","repo_count","created_at","updated_at"}]}`，按 `sort_order, id` 升序 | 会话 |
 | POST `/api/repo-groups` | 新增分组，body `{"name": "≤50 字符"}`；重名 409 `GROUP_EXISTS`，保留名「未分组」422 | 会话 + CSRF |
 | PUT `/api/repo-groups/order` | 重排分组，body `{"group_ids": [id, ...]}` 必须恰好包含全部分组；返回排序后的分组列表 | 会话 + CSRF |
-| DELETE `/api/repo-groups/{id}` | 删除分组，组内仓库移入系统分组「未分组」；系统分组返回 409 `GROUP_PROTECTED` | 会话 + CSRF |
+| DELETE `/api/repo-groups/{id}` | 删除分组，组内仓库按原顺序追加到系统分组「未分组」末尾；系统分组返回 409 `GROUP_PROTECTED` | 会话 + CSRF |
 
 分组返回字段另含 `sort_order`（升序）与 `is_system`。系统分组「未分组」是数据库记录（迁移 v6 创建），不可新建同名分组、不可删除，但可通过 `PUT /api/repo-groups/order` 与其他分组合并排序；新增分组默认插入在「未分组」之前。新增仓库未指定 `group_id` 或将其置为 `null` 时归入「未分组」。删除分组后组内仓库自动归入系统分组。
 
