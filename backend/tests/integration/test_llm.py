@@ -215,6 +215,52 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
     assert detail["audit"]["draft_json"]["items"][0]["category"] == "功能"
 
 
+def test_audit_uses_commit_context_when_release_notes_are_full_changelog_only(app_factory) -> None:
+    github_calls: list[str] = []
+
+    def github_handler(request: httpx.Request) -> httpx.Response:
+        github_calls.append(str(request.url))
+        return httpx.Response(
+            200,
+            json=[
+                {
+                    "sha": "abcdef1234567890",
+                    "commit": {
+                        "message": "Fix login retry\n\nRetry failed login once.",
+                        "author": {"date": "2026-12-15T09:00:00Z"},
+                    },
+                    "html_url": "https://github.com/acme/app/commit/abcdef1234567890",
+                }
+            ],
+        )
+
+    mock = LlmMock(
+        default=_result(
+            items=[{"category": "修复", "text_zh": "修复登录重试"}],
+            summary="本版本修复登录重试问题。",
+        )
+    )
+    client, settings = app_factory(
+        llm_transport=httpx.MockTransport(mock.handler),
+        github_transport=httpx.MockTransport(github_handler),
+    )
+    headers, rid, vid = _setup(
+        client,
+        settings,
+        raw_body="Full Changelog: https://github.com/acme/app/commits/v1.0.0",
+    )
+    _enqueue_and_tick(client, vid)
+
+    assert github_calls and "/repos/acme/app/commits" in github_calls[0]
+    user = mock.calls[0]["messages"][1]["content"]
+    assert "Fix login retry" in user
+    assert "### 提交记录" in user
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        assert audit is not None and audit.status == "draft"
+        assert "修复登录重试" in (audit.draft_md or "")
+
+
 def test_audit_high_risk_and_no_visible_changes(app_factory) -> None:
     mock = LlmMock(
         responses=[

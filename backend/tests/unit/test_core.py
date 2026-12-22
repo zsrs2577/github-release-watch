@@ -426,3 +426,31 @@ def test_app_settings_defaults(monkeypatch, tmp_path: Path) -> None:
     settings2 = AppSettings.from_env()
     assert settings2.start_scheduler is False
     assert settings2.allow_private_llm is True
+
+
+def test_commit_source_detection_for_empty_release_notes() -> None:
+    assert github.is_low_value_release_body("Full Changelog: https://github.com/acme/app/commits/v1.0.0")
+    assert not github.is_low_value_release_body("## What's Changed\n- Fix login retry")
+
+    commits = github.extract_commit_source(
+        "Full Changelog: https://github.com/acme/app/commits/v1.0.0",
+        owner="acme",
+        repo="app",
+    )
+    assert commits == github.CommitSource("commits", ref="v1.0.0")
+
+    compare = github.extract_commit_source(
+        "Full Changelog: https://github.com/acme/app/compare/v0.9.0...v1.0.0",
+        owner="acme",
+        repo="app",
+    )
+    assert compare == github.CommitSource("compare", base="v0.9.0", head="v1.0.0")
+
+    assert (
+        github.extract_commit_source(
+            "Full Changelog: https://github.com/other/app/commits/v1.0.0",
+            owner="acme",
+            repo="app",
+        )
+        is None
+    )

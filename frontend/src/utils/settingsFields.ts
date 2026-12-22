@@ -346,7 +346,7 @@ export const settingGroups: SettingGroupDef[] = [
           { label: '高与中置信度（high + medium）', value: 'medium' },
           { label: '全部置信度（low + medium + high）', value: 'low' },
         ],
-        description: '审核置信度达到该门槛才自动通过；低于门槛的版本保留在待审队列。',
+        description: '审核结果对原文的忠实度达到该门槛才自动通过；项目风险标记不参与判断，低于门槛的版本保留在待审队列。',
       },
       {
         key: 'review_auto_retry_enabled',
