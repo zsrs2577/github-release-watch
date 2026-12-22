@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import hashlib
+import re
 from typing import Any
 
 from sqlalchemy import func, select
@@ -82,6 +83,7 @@ def _repo_about(repo: Repo) -> dict[str, Any] | None:
 def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
     """返回最新一个带已选安装包的版本；没有则返回 None。"""
 
+    targets = _active_package_targets(db)
     rows = (
         db.execute(
             select(Release)
@@ -96,7 +98,7 @@ def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
         .all()
     )
     for release in rows:
-        packages = _json_list(release.packages_json)
+        packages = _display_packages(_json_list(release.packages_json), targets)
         if packages:
             return {
                 "release_id": release.id,
@@ -106,6 +108,54 @@ def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
                 "packages": packages,
             }
     return None
+
+
+def _active_package_targets(db: Session) -> list[dict[str, Any]]:
+    values = settings_service.get_effective_values(db)
+    targets = values.get("package_targets")
+    if not isinstance(targets, list):
+        return []
+    return [item for item in targets if isinstance(item, dict)]
+
+
+_PACKAGE_LABEL_PREFIX = re.compile(
+    r"^(Windows|Linux|Ubuntu/Debian|Ubuntu|Debian|macOS)\s+"
+    r"(?:(?:x64|x86_64|x86|i386|i686|arm64|aarch64|arm)\s*)?",
+    re.IGNORECASE,
+)
+
+
+def _display_packages(
+    packages: list[Any],
+    targets: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """按当前目标过滤并把旧标签补成完整的平台/架构名称。"""
+
+    if not targets:
+        return [item for item in packages if isinstance(item, dict)]
+    by_target: dict[tuple[str, str], dict[str, Any]] = {}
+    for target in targets:
+        platform = str(target.get("platform") or "").strip().lower()
+        arch = str(target.get("arch") or "").strip().lower()
+        if platform and arch:
+            by_target.setdefault((platform, arch), target)
+    display: list[dict[str, Any]] = []
+    for package in packages:
+        if not isinstance(package, dict):
+            continue
+        platform = str(package.get("platform") or "").strip().lower()
+        arch = str(package.get("arch") or "").strip().lower()
+        target = by_target.get((platform, arch))
+        if target is None:
+            continue
+        target_label = str(target.get("label") or "").strip()
+        label = str(package.get("label") or package.get("name") or "").strip()
+        if target_label and target_label.lower() not in label.lower():
+            suffix = _PACKAGE_LABEL_PREFIX.sub("", label).strip()
+            suffix = re.sub(r"^[-·:：\s]+", "", suffix)
+            label = f"{target_label} {suffix}".strip()
+        display.append({**package, "label": label})
+    return display
 
 
 def effective_interval(repo: Repo, values: dict[str, Any]) -> int:
@@ -310,7 +360,7 @@ def version_list_item(release: Release, audit: Audit | None) -> dict[str, Any]:
     }
 
 
-def release_detail(release: Release, repo: Repo, audit: Audit | None) -> dict[str, Any]:
+def release_detail(release: Release, repo: Repo, audit: Audit | None, db: Session) -> dict[str, Any]:
     return {
         "id": release.id,
         "repo": {
@@ -332,7 +382,7 @@ def release_detail(release: Release, repo: Repo, audit: Audit | None) -> dict[st
         "refetch_attempted_at": to_iso(release.refetch_attempted_at),
         "raw_hash": release.raw_hash,
         "fetched_at": to_iso(release.fetched_at),
-        "packages": _json_list(release.packages_json),
+        "packages": _display_packages(_json_list(release.packages_json), _active_package_targets(db)),
         "audit": audit_detail(audit),
     }
 
