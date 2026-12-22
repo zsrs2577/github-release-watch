@@ -29,6 +29,122 @@ class FetchPermanentError(Exception):
 
 MISSING_BODY_ERROR_PREFIX = "正文为空："
 PACKAGES_BACKFILL_LIMIT = 3
+ABOUT_REFRESH_HOURS = about_service.ABOUT_REFRESH_HOURS
+
+
+def enqueue_due_about_refresh(
+    db: Session,
+    runtime: Any,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """把超过 24 小时未刷新 About 的启用仓库入队；返回本轮新入队数量。"""
+
+    values = settings_service.get_effective_values(db)
+    if not values.get("scheduler_enabled", True):
+        return 0
+    current = now or utcnow()
+    cutoff = current - timedelta(hours=ABOUT_REFRESH_HOURS)
+    repos = (
+        db.execute(
+            select(Repo)
+            .where(Repo.enabled.is_(True))
+            # 从未抓取过 About 的仓库由首次版本抓取顺带获取。
+            .where(Repo.about_fetched_at.is_not(None))
+            .where(Repo.about_fetched_at <= cutoff)
+            .order_by(Repo.id.asc())
+        )
+        .scalars()
+        .all()
+    )
+    if not repos:
+        return 0
+    # 最近失败的刷新任务 24 小时内不重复入队，避免每个 tick 都重新请求 GitHub。
+    recent_failed = (
+        db.execute(
+            select(Job)
+            .where(Job.kind == jobs.JOB_ABOUT_REFRESH)
+            .where(Job.status == "failed")
+            .where(Job.updated_at > cutoff)
+        )
+        .scalars()
+        .all()
+    )
+    skip_ids: set[int] = set()
+    for row in recent_failed:
+        payload = jobs.get_job_payload(row)
+        repo_id = payload.get("repo_id")
+        if repo_id is not None:
+            skip_ids.add(int(repo_id))
+    enqueued = 0
+    for repo in repos:
+        if repo.id in skip_ids:
+            continue
+        # 仓库正在抓取时由抓取任务顺带刷新 About；这里不重复入队。
+        if jobs.get_active_job(db, jobs.JOB_FETCH, jobs.fetch_dedupe_key(repo.id)) is not None:
+            continue
+        _job, created = jobs.enqueue_about_refresh(db, repo.id, "schedule")
+        if created:
+            enqueued += 1
+    if enqueued:
+        db.flush()
+    return enqueued
+
+
+def execute_about_refresh_job(runtime: Any, job_id: int) -> None:
+    """执行 repo_about_refresh：抓取 GitHub About、保留旧译文并触发翻译任务。"""
+
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        if job is None or job.status != "running":
+            return
+        payload = jobs.get_job_payload(job)
+        repo = db.get(Repo, payload.get("repo_id")) if payload.get("repo_id") is not None else None
+        if repo is None:
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        values = settings_service.get_effective_values(db)
+        timeout = float(values.get("github_request_timeout_seconds", 20))
+        retries = int(values.get("github_request_retries", 2))
+        proxy = github.resolve_proxy(values, repo)
+        token = github_oauth.ensure_valid_access_token(runtime)
+        # 网络请求期间不持有 SQLite 写事务。
+        db.commit()
+        client = github.build_http_client(runtime, proxy=proxy, timeout=timeout)
+        try:
+            fetched = github.fetch_repo_about(
+                client,
+                repo.owner,
+                repo.repo,
+                token=token,
+                api_base=runtime.config.github_api_base,
+                retries=retries,
+            )
+        finally:
+            client.close()
+        now = utcnow()
+        if fetched is None:
+            raise FetchError("GitHub About 返回为空")
+        previous = about_service.parse_about(repo.about_json)
+        merged = about_service.merge_fetched(previous, fetched)
+        repo.about_json = about_service.dump_about(merged)
+        repo.about_fetched_at = now
+        repo.updated_at = now
+        if (
+            about_service.needs_translation(merged)
+            and about_service.translation_due(merged, now)
+            and settings_service.llm_configured(db)
+            and not llm.budget_exhausted(db)
+        ):
+            jobs.enqueue_about(db, repo.id, "auto")
+        db.flush()
+        job.status = "done"
+        job.leased_until = None
+        job.last_error = None
+        job.updated_at = now
+        db.flush()
 
 
 def reset_refetch_attempts(db: Session, repo_id: int, *, release_id: int | None = None) -> int:
@@ -679,7 +795,16 @@ def execute_fetch_job(runtime: Any, job_id: int) -> None:
         # 释放此前写入产生的 SQLite 写锁；token 续期与网络发现期间不得持有写事务。
         db.commit()
         token = github_oauth.ensure_valid_access_token(runtime)
-        refresh_about = backfill or about_service.refresh_due(repo.about_fetched_at, utcnow())
+        about_refresh_active = (
+            jobs.get_active_job(
+                db, jobs.JOB_ABOUT_REFRESH, jobs.about_refresh_dedupe_key(repo.id)
+            )
+            is not None
+        )
+        refresh_about = backfill or (
+            about_service.refresh_due(repo.about_fetched_at, utcnow())
+            and not about_refresh_active
+        )
         discovery = github.discover_remote_versions(
             db,
             runtime,

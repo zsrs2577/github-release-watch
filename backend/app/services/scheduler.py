@@ -144,6 +144,15 @@ class Scheduler:
                                 logger.info(
                                     "自动重新获取 %s 个仓库的缺失正文", refetching
                                 )
+                        try:
+                            about_refreshing = fetcher.enqueue_due_about_refresh(
+                                db, self.runtime, now=now
+                            )
+                        except Exception:  # noqa: BLE001 - 简介刷新失败不得阻塞调度
+                            logger.exception("仓库 About 每日刷新入队异常")
+                        else:
+                            if about_refreshing:
+                                logger.info("仓库 About 每日刷新入队 %s 个", about_refreshing)
                     claimed = self._claim_jobs(db, values, now)
                 self.last_tick_at = utcnow()
                 self.last_error = None
@@ -225,6 +234,7 @@ class Scheduler:
         claimed: list[tuple[str, int]] = []
         for kind, limit in (
             (jobs.JOB_FETCH, fetch_limit),
+            (jobs.JOB_ABOUT_REFRESH, fetch_limit),
             (jobs.JOB_AUDIT, llm_limit),
             (jobs.JOB_PACKAGES, llm_limit),
             (jobs.JOB_ABOUT, llm_limit),
@@ -257,7 +267,7 @@ class Scheduler:
     # 执行与失败处理
     # ------------------------------------------------------------------
     def _submit(self, kind: str, job_id: int) -> None:
-        pool = self._fetch_pool if kind == jobs.JOB_FETCH else self._llm_pool
+        pool = self._fetch_pool if kind in (jobs.JOB_FETCH, jobs.JOB_ABOUT_REFRESH) else self._llm_pool
         try:
             future = pool.submit(_run_claimed_job, self.runtime, job_id)
         except RuntimeError:  # 调度器关闭后不再提交
@@ -279,6 +289,9 @@ class Scheduler:
     def _finalize_failure(self, db: Session, job: Job, error: str, *, permanent: bool) -> None:
         if job.kind == jobs.JOB_FETCH:
             fetcher.record_fetch_failure(db, self.runtime, job, error, permanent=permanent)
+        elif job.kind == jobs.JOB_ABOUT_REFRESH:
+            # 简介刷新失败不写 run、不影响仓库状态；24 小时内不重复入队（见 enqueue_due_about_refresh）。
+            job.updated_at = utcnow()
         elif job.kind == jobs.JOB_AUDIT:
             payload = jobs.get_job_payload(job)
             release_id = payload.get("release_id")
@@ -372,6 +385,8 @@ def _run_claimed_job(runtime: Any, job_id: int) -> None:
             kind = job.kind if job is not None else None
         if kind == jobs.JOB_FETCH:
             fetcher.execute_fetch_job(runtime, job_id)
+        elif kind == jobs.JOB_ABOUT_REFRESH:
+            fetcher.execute_about_refresh_job(runtime, job_id)
         elif kind == jobs.JOB_AUDIT:
             llm.execute_audit_job(runtime, job_id)
         elif kind == jobs.JOB_PACKAGES:
