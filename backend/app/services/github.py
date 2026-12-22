@@ -28,6 +28,13 @@ SEMVER_RE = re.compile(r"^[vV]?(\d+(?:\.\d+)*)(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-
 PRERELEASE_RE = re.compile(
     r"-(alpha|beta|rc|pre|preview|nightly|snapshot|dev|next|canary)(?:[.\-\d]|$)", re.IGNORECASE
 )
+_COMMIT_URL_RE = re.compile(
+    r"https?://(?:www\.)?github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/(compare|commits)/([^\s<>\"']+)",
+    re.IGNORECASE,
+)
+_FULL_CHANGELOG_RE = re.compile(r"\bfull\s+changelog\b\s*:?", re.IGNORECASE)
+_COMMIT_CONTEXT_MAX_COMMITS = 30
+_COMMIT_CONTEXT_MAX_CHARS = 12_000
 
 
 class UpstreamError(Exception):
@@ -115,6 +122,14 @@ class FetchDiscovery:
     errors: dict[str, str] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
     fetched_count: int = 0
+
+
+@dataclass(frozen=True)
+class CommitSource:
+    kind: str
+    ref: str = ""
+    base: str = ""
+    head: str = ""
 
 
 # ---------------------------------------------------------------------------
@@ -614,6 +629,125 @@ def fetch_changelog_text(
             if api_response.status_code == 200 and api_response.text.strip():
                 return api_response.text
     raise UpstreamError(f"CHANGELOG 抓取失败：{last_error}")
+
+
+def is_low_value_release_body(body: str) -> bool:
+    """判断发布说明是否只有链接/标题等空壳内容，需要改用 commit 信息兜底。"""
+
+    text = strip_html(body or "")
+    text = re.sub(r"https?://\S+", " ", text)
+    text = _FULL_CHANGELOG_RE.sub(" ", text)
+    text = re.sub(r"[#>*_`~\-]+", " ", text)
+    text = re.sub(r"[^\w\u4e00-\u9fff]+", "", text)
+    return len(text) < 12
+
+
+def extract_commit_source(
+    body: str,
+    *,
+    owner: str,
+    repo: str,
+    source_url: str | None = None,
+) -> CommitSource | None:
+    """从 Full Changelog/compare 链接提取当前仓库的 commit 范围；只允许当前仓库。"""
+
+    for match in _COMMIT_URL_RE.finditer(body or ""):
+        url_owner, url_repo, kind, raw_path = match.groups()
+        if url_owner.lower() != owner.lower() or url_repo.lower() != repo.lower():
+            continue
+        path = unquote(raw_path).split("?", 1)[0].split("#", 1)[0].strip()
+        path = path.rstrip(".,;:)]}>")
+        if kind.lower() == "compare":
+            parts = re.split(r"\.{2,3}", path, maxsplit=1)
+            if len(parts) == 2 and parts[0] and parts[1]:
+                return CommitSource("compare", base=parts[0], head=parts[1])
+            continue
+        if path:
+            return CommitSource("commits", ref=path)
+    tag_match = re.search(r"/releases/tag/([^/?#]+)", source_url or "")
+    if tag_match:
+        return CommitSource("commits", ref=unquote(tag_match.group(1)))
+    return None
+
+
+def _format_commit_context(commits: list[Any]) -> str:
+    lines = ["### 提交记录（发布说明缺失时的补充）"]
+    total = 0
+    count = 0
+    for item in commits:
+        if not isinstance(item, dict):
+            continue
+        commit = item.get("commit") if isinstance(item.get("commit"), dict) else {}
+        message = str(commit.get("message") or "").strip()
+        if not message:
+            continue
+        sha = str(item.get("sha") or "")[:7]
+        date = str((commit.get("author") or {}).get("date") or "").strip()
+        first, *rest = message.splitlines()
+        body = " ".join(part.strip() for part in rest if part.strip())
+        line = f"- {date} `{sha}` {first[:300]}"
+        if body:
+            line += f" — {body[:500]}"
+        if total + len(line) > _COMMIT_CONTEXT_MAX_CHARS:
+            break
+        lines.append(line)
+        total += len(line)
+        count += 1
+        if count >= _COMMIT_CONTEXT_MAX_COMMITS:
+            break
+    return "\n".join(lines) if count else ""
+
+
+def fetch_commit_context(
+    runtime: Any,
+    values: dict[str, Any],
+    repo: Repo,
+    release: Any,
+    body: str,
+    *,
+    token: str | None = None,
+) -> str | None:
+    """根据发布说明里的 commit/compare 链接拉取提交描述，供 LLM 二次整理。"""
+
+    source = extract_commit_source(
+        body,
+        owner=repo.owner,
+        repo=repo.repo,
+        source_url=getattr(release, "source_url", None),
+    )
+    if source is None:
+        return None
+    proxy = resolve_proxy(values, repo)
+    timeout = float(values.get("github_request_timeout_seconds", 20))
+    retries = int(values.get("github_request_retries", 2))
+    api_base = runtime.config.github_api_base.rstrip("/")
+    client = build_http_client(runtime, proxy=proxy, timeout=timeout)
+    try:
+        if source.kind == "compare":
+            url = (
+                f"{api_base}/repos/{repo.owner}/{repo.repo}/compare/"
+                f"{quote(source.base, safe='')}...{quote(source.head, safe='')}"
+            )
+            response = request_http(client, "GET", url, retries=retries, headers=auth_headers(token))
+            data = response.json()
+            commits = data.get("commits") if isinstance(data, dict) else None
+        else:
+            url = f"{api_base}/repos/{repo.owner}/{repo.repo}/commits"
+            response = request_http(
+                client,
+                "GET",
+                url,
+                retries=retries,
+                headers=auth_headers(token),
+                params={"sha": source.ref, "per_page": _COMMIT_CONTEXT_MAX_COMMITS},
+            )
+            data = response.json()
+            commits = data if isinstance(data, list) else None
+        return _format_commit_context(commits or []) or None
+    except (ValueError, UpstreamError):
+        return None
+    finally:
+        client.close()
 
 
 def discover_atom(

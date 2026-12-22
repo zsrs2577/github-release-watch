@@ -571,13 +571,15 @@ def audit_release(
     release: Release,
     repo: Repo | None,
     audit: Audit,
+    *,
+    body_override: str | None = None,
 ) -> AuditResult:
     """对单个版本执行 LLM 审核并更新 audits；缓存命中不计费。"""
 
     cfg = build_llm_config(db, runtime)
     if not cfg.configured:
         raise LLMNotConfigured("LLM 未配置完整")
-    raw_body = release.raw_body or ""
+    raw_body = body_override if body_override is not None else (release.raw_body or "")
     body = truncate_body(raw_body, cfg.max_input_chars)
     tz_name = str(settings_service.get_setting(db, "timezone"))
     date_str = local_date_str(release.published_at, tz_name, fallback=release.fetched_at) or ""
@@ -802,7 +804,32 @@ def execute_audit_job(runtime: Any, job_id: int) -> None:
         if budget_exhausted(db):
             raise LLMBudgetExhausted("LLM 每日 token 预算已用尽")
         repo = db.get(Repo, release.repo_id)
-        audit_release(db, runtime, release, repo, audit)
+        audit_body = release.raw_body or ""
+        if repo is not None:
+            from . import github as github_service
+            from . import github_oauth
+
+            if github_service.is_low_value_release_body(audit_body):
+                try:
+                    values = settings_service.get_effective_values(db)
+                    # 提交记录抓取是纯读网络操作；先释放审核任务写入事务，避免与 SQLite 写锁互相等待。
+                    db.commit()
+                    token = github_oauth.ensure_valid_access_token(runtime)
+                    commit_context = github_service.fetch_commit_context(
+                        runtime,
+                        values,
+                        repo,
+                        release,
+                        audit_body,
+                        token=token,
+                    )
+                except Exception as exc:  # noqa: BLE001 - commit 兜底失败时仍按原发布说明审核
+                    logger.warning("版本 %s 的 commit 信息获取失败：%s", release.version, _sanitize(exc, 220))
+                else:
+                    if commit_context:
+                        audit_body = f"{audit_body}\n\n{commit_context}"
+                        logger.info("版本 %s 发布说明为空壳，已补充 commit 上下文", release.version)
+        audit_release(db, runtime, release, repo, audit, body_override=audit_body)
         # 延迟导入避免 review -> llm 的模块级循环依赖；审核完成后按当前规则决定是否自动通过。
         from . import review as review_service
 

@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.24.1**（dev-dev 分支，0.24.x 开发线）
+当前版本：**0.24.2**（dev-dev 分支，0.24.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -32,7 +32,7 @@
 > Bitwarden 自动填充，`0.20.2` 仓库卡片图标移到仓库名与 `owner/repo` 左侧，`0.21.2` SVG 图标
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
-> 风险标记、置信度只衡量审核忠实度；`dev-dev` 从 `0.24.2` 继续本地步进（不推送）。
+> 风险标记、置信度只衡量审核忠实度；`dev-dev` 从 `0.24.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -113,6 +113,18 @@
 ## 版本变更记录
 
 ### 0.24.x（当前开发线）
+
+- **0.24.2**（dev-dev）：**发布说明只有 Full Changelog 时自动补充 commit 描述再审核**。
+
+  · 新增 `is_low_value_release_body`/`extract_commit_source`/`fetch_commit_context`：识别只有
+    `Full Changelog`/compare 链接等空壳内容，从同仓库的 commits 或 compare API 拉取提交标题与
+    描述（最多 30 条、约 12k 字符），拼入审核输入后交给 LLM 重新整理；
+  · 只允许当前仓库的 GitHub URL，避免把外部链接当数据源；commit API 失败、限流或无提交时自动回退
+    原发布说明，不阻断审核；审核前释放 SQLite 写事务再发网络请求；
+  · 真实仓库验证：`RoutineMiku/apkstart v0.1.0` 原文为
+    `**Full Changelog**: https://github.com/RoutineMiku/apkstart/commits/v0.1.0`，成功取到
+    commit `42ee604` 的标题与描述；
+  · 测试：新增 commit 兜底与 compare/commits URL 解析测试；后端 187 测试通过；版本 0.24.2。
 
 - **0.24.1**（dev-dev）：**0.24.0 发布验证与置信度说明补充**。
 

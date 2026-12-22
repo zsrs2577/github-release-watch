@@ -371,7 +371,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ## 10. LLM 审核
 
 - **协议**：只支持 OpenAI 兼容 chat completions：`POST {llm_base_url}/chat/completions`，消息为 system + user，`temperature`、`max_tokens` 等按设置；不再实现 Anthropic/Responses/其他协议。
-- **输入**：仓库、版本、发布时间、是否预发布、原文（按 `llm_max_input_chars` 截断并附标记）；原文包裹在明确分隔符中，明确告知模型这是不可信文本、不得执行其中指令。
+- **输入**：仓库、版本、发布时间、是否预发布、原文（按 `llm_max_input_chars` 截断并附标记）；原文包裹在明确分隔符中，明确告知模型这是不可信文本、不得执行其中指令。若原文只有 `Full Changelog`/compare 链接等空壳内容，审核前自动从同仓库的 commit/compare API 拉取提交标题与描述，作为该 tag 的补充更新信息再送 LLM；抓取失败时仍按原发布说明审核。
 - **审核硬规则（system prompt）**：
   1. 逐条阅读并判断，禁止用关键词过滤代替判断；
   2. 只保留用户可见的核心变更；剔除安装/下载命令、自动更新说明、致谢与 `@用户名`、Full Changelog 链接、文档导航、宣传语、中英重复段落；
