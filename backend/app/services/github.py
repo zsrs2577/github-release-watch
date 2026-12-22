@@ -111,6 +111,7 @@ class RemoteVersion:
     source_url: str | None = None
     raw_body: str = ""
     body_source: str = "none"
+    assets: list[dict[str, Any]] = field(default_factory=list)
 
 
 @dataclass
@@ -122,6 +123,7 @@ class FetchDiscovery:
     errors: dict[str, str] = field(default_factory=dict)
     notes: dict[str, Any] = field(default_factory=dict)
     fetched_count: int = 0
+    about: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True)
@@ -332,6 +334,43 @@ def parse_atom_feed(
 # ---------------------------------------------------------------------------
 
 
+def _parse_release_assets(item: dict[str, Any]) -> list[dict[str, Any]]:
+    """只保留前端需要的资产字段；下载仍使用 GitHub 原始 URL。"""
+
+    assets: list[dict[str, Any]] = []
+    raw_assets = item.get("assets")
+    if not isinstance(raw_assets, list):
+        return assets
+    for raw in raw_assets:
+        if not isinstance(raw, dict):
+            continue
+        name = str(raw.get("name") or "").strip()
+        url = str(raw.get("browser_download_url") or "").strip()
+        if not name or not url:
+            continue
+        try:
+            asset_id = int(raw.get("id") or 0)
+        except (TypeError, ValueError):
+            asset_id = 0
+        try:
+            size = max(0, int(raw.get("size") or 0))
+        except (TypeError, ValueError):
+            size = 0
+        label = str(raw.get("label") or "").strip()
+        content_type = str(raw.get("content_type") or "").strip()
+        assets.append(
+            {
+                "id": asset_id,
+                "name": name[:255],
+                "url": url[:2048],
+                "size": size,
+                "content_type": content_type[:128],
+                "label": label[:255],
+            }
+        )
+    return assets
+
+
 def discover_releases_api(
     runtime: Any,
     client: httpx.Client,
@@ -376,6 +415,7 @@ def discover_releases_api(
             raw_body = body if isinstance(body, str) else ""
             published = parse_iso(item.get("published_at") or item.get("created_at"))
             source_url = item.get("html_url") or f"{web_base}/{owner}/{repo}/releases/tag/{quote(tag)}"
+            assets = _parse_release_assets(item)
             versions.append(
                 RemoteVersion(
                     version=version,
@@ -384,6 +424,7 @@ def discover_releases_api(
                     source_url=source_url,
                     raw_body=raw_body,
                     body_source="api",
+                    assets=assets,
                 )
             )
         if len(items) < 100:
@@ -798,9 +839,56 @@ def _merge_versions(
                 existing.published_at = item.published_at
             if not existing.source_url and item.source_url:
                 existing.source_url = item.source_url
+            if not existing.assets and item.assets:
+                existing.assets = item.assets
     merged = list(catalog.values())
     merged.sort(key=lambda item: (ver_key(item.version), item.published_at or datetime.min))
     return merged
+
+
+def fetch_repo_about(
+    client: httpx.Client,
+    owner: str,
+    repo: str,
+    *,
+    token: str | None,
+    api_base: str,
+    retries: int,
+) -> dict[str, Any] | None:
+    """抓取 GitHub 仓库 About 面板所需字段；失败不阻断版本发现。"""
+
+    response = request_http(
+        client,
+        "GET",
+        f"{api_base}/repos/{owner}/{repo}",
+        retries=retries,
+        headers=auth_headers(token),
+    )
+    try:
+        data = response.json()
+    except ValueError:
+        return None
+    if not isinstance(data, dict):
+        return None
+    topics = data.get("topics")
+    license_data = data.get("license")
+    license_name = ""
+    if isinstance(license_data, dict):
+        license_name = str(license_data.get("spdx_id") or license_data.get("name") or "").strip()
+    return {
+        "description": str(data.get("description") or "").strip()[:2000],
+        "homepage": str(data.get("homepage") or "").strip()[:2048],
+        "topics": [str(item).strip()[:64] for item in (topics or []) if str(item).strip()][:20]
+        if isinstance(topics, list)
+        else [],
+        "language": str(data.get("language") or "").strip()[:64],
+        "stars": int(data.get("stargazers_count") or 0),
+        "forks": int(data.get("forks_count") or 0),
+        "license": license_name[:64],
+        "archived": bool(data.get("archived")),
+        "default_branch": str(data.get("default_branch") or "").strip()[:128],
+        "pushed_at": str(data.get("pushed_at") or "").strip()[:64],
+    }
 
 
 def discover_remote_versions(
@@ -848,6 +936,18 @@ def discover_remote_versions(
             discovery.notes["oauth_auth_error"] = sanitize_message(exc)
             active_token = None
             return fn(None)
+
+    try:
+        discovery.about = fetch_repo_about(
+            client,
+            repo.owner,
+            repo.repo,
+            token=active_token,
+            api_base=api_base,
+            retries=retries,
+        )
+    except UpstreamError as exc:
+        discovery.notes["about_error"] = sanitize_message(exc)
 
     def git_tags() -> tuple[list[RemoteVersion] | None, str]:
         tags, detail = git_ls_remote(

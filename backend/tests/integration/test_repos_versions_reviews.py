@@ -635,6 +635,49 @@ def test_repo_detail_and_stats(client, settings) -> None:
     assert client.get("/api/repos/9999").status_code == 404
 
 
+def test_repo_and_version_expose_packages_and_about(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    old_id = seed_release(client, rid, "v1.0.0", published_at="2026-12-01T10:00:00Z", audit_status="approved")
+    latest_with_packages = seed_release(
+        client, rid, "v1.1.0", published_at="2026-12-02T10:00:00Z", audit_status="approved"
+    )
+    no_packages = seed_release(client, rid, "v1.2.0", published_at="2026-12-03T10:00:00Z", audit_status="approved")
+    package = {
+        "asset_id": 101,
+        "name": "App-Setup.exe",
+        "url": "https://github.com/acme/app/releases/download/v1.1.0/App-Setup.exe",
+        "size": 123456,
+        "label": "Windows x64 安装包",
+        "platform": "windows",
+        "arch": "x64",
+        "kind": "installer",
+    }
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        for release_id, packages in ((old_id, [package]), (latest_with_packages, [package]), (no_packages, [])):
+            release = db.get(Release, release_id)
+            assert release is not None
+            release.packages_json = json.dumps(packages, ensure_ascii=False)
+        repo_row = db.get(Repo, rid)
+        assert repo_row is not None
+        repo_row.about_json = json.dumps(
+            {"description": "A useful app", "homepage": "https://example.com", "topics": ["tool"]},
+            ensure_ascii=False,
+        )
+        db.flush()
+
+    detail = client.get(f"/api/repos/{rid}").json()
+    assert detail["about"]["description"] == "A useful app"
+    assert detail["latest_packages"]["version"] == "v1.1.0"
+    assert detail["latest_packages"]["packages"] == [package]
+    version = client.get(f"/api/versions/{latest_with_packages}").json()
+    assert version["packages"] == [package]
+    no_package_version = client.get(f"/api/versions/{no_packages}").json()
+    assert no_package_version["packages"] == []
+
+
 def test_patch_repo(client, settings) -> None:
     headers = auth_headers(login(client, settings))
     repo = create_repo(client, headers, name="Old")

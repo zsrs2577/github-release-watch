@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.25.0**（dev 分支，0.25.0 开发线起点）
+当前版本：**0.25.2**（dev-dev 分支，0.25.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -33,7 +33,7 @@
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
 > 风险标记、置信度只衡量审核忠实度；0.24.2 发布说明为空壳时改用 commit 描述补充审核；`dev-dev` 从
-> `0.25.1` 继续本地步进（不推送）。
+> `0.25.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -114,6 +114,28 @@
 ## 版本变更记录
 
 ### 0.25.x（当前开发线）
+
+- **0.25.2**（dev-dev）：**安装包挑选与仓库简介**。
+
+  · 迁移 0008：`releases.assets_json`/`packages_json`、`repos.about_json`/`about_fetched_at`；
+  · GitHub releases API 解析资产（id/name/url/size/content_type/label）；仓库 About 抓取
+    description/homepage/topics/language/stars/forks/license/archived；
+  · 新增 `release_packages` 后台任务与 `packages_v1` 提示词：LLM 只返回 asset_id、平台/架构/类型/
+    中文标签，程序按 asset_id 回填 GitHub 原始下载链接；不下载、不转存；无匹配包保存空数组；
+  · 版本详情页版本概要下展示该版本安装包；仓库详情页顶部信息与版本时间线之间展示 GitHub 简介
+    和最新一个有安装包的版本（不是简单取最新版本）；
+  · 测试：后端 190 测试、前端 type-check/build 通过；版本 0.25.2。
+
+- **0.25.1**（dev-dev）：**0.25.0 发布与 commit 兜底真实审核验证**。
+
+  · `dev` 0.25.0 已推送；GitHub Actions 运行 `51047397321` 成功；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.25.0` digest 为
+    `sha256:804f3aaa4db127f4aa0099828d3b3317907fd05552118e3a35699a93e782f3a9`；
+  · 部署后验证：`/healthz` 返回 0.25.0，容器 healthy，日志 0 错误；对线上
+    `RoutineMiku/apkstart v0.1.0`（原文仅 `Full Changelog`，草稿“无明显用户可见变更”、置信度 medium）
+    触发重新审核，job `921` 完成后草稿变为 8 条功能/性能条目、置信度 high，并自动通过；
+  · 说明 commit 兜底从 GitHub 取到 `42ee604` 的标题与描述，LLM 审核输入已包含 `### 提交记录`；
+    版本 0.25.1。
 
 - **0.25.0**（dev）：**结束 0.24.x 开发线，合并 dev-dev 并进入 0.25.0**。
 

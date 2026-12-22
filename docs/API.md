@@ -263,10 +263,42 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 ```json
 {
   "...": "RepoSummary 的全部字段",
+  "about": {
+    "description": "项目简介",
+    "homepage": "https://example.com",
+    "topics": ["windows", "tool"],
+    "language": "Rust",
+    "stars": 42,
+    "forks": 3,
+    "license": "MIT",
+    "archived": false,
+    "default_branch": "main",
+    "pushed_at": "2026-12-01T10:00:00Z"
+  },
+  "latest_packages": {
+    "release_id": 10,
+    "version": "v1.2.0",
+    "published_at": "2026-12-16T08:23:14Z",
+    "source_url": "https://github.com/...",
+    "packages": [
+      {
+        "asset_id": 101,
+        "name": "App-Setup.exe",
+        "url": "https://github.com/.../releases/download/v1.2.0/App-Setup.exe",
+        "size": 123456,
+        "label": "Windows x64 安装包",
+        "platform": "windows",
+        "arch": "x64",
+        "kind": "installer"
+      }
+    ]
+  },
   "stats": {"releases": 120, "approved": 100, "draft": 3, "rejected": 2, "failed": 1, "no_audit": 14},
   "recent_runs": [ /* 最近 5 条 Run，最新在前 */ ]
 }
 ```
+
+`about` 可为 `null`（尚未抓取）；`latest_packages` 可为 `null`，它取**最新一个有匹配安装包的版本**，不是简单取最新版本；`packages` 中的 `url` 始终是 GitHub 原始下载链接。
 
 ### 端点
 
@@ -382,6 +414,18 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "body_source": "api",
   "raw_hash": "sha256 hex",
   "fetched_at": "2026-12-17T01:00:00Z",
+  "packages": [
+    {
+      "asset_id": 101,
+      "name": "App-Setup.exe",
+      "url": "https://github.com/.../releases/download/v1.2.0/App-Setup.exe",
+      "size": 123456,
+      "label": "Windows x64 安装包",
+      "platform": "windows",
+      "arch": "x64",
+      "kind": "installer"
+    }
+  ],
   "audit": {
     "id": 3,
     "status": "draft",

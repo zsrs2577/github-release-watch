@@ -223,7 +223,11 @@ class Scheduler:
         llm_limit = int(values.get("llm_concurrency", 2))
         lease_seconds = int(values.get("job_lease_seconds", 600))
         claimed: list[tuple[str, int]] = []
-        for kind, limit in ((jobs.JOB_FETCH, fetch_limit), (jobs.JOB_AUDIT, llm_limit)):
+        for kind, limit in (
+            (jobs.JOB_FETCH, fetch_limit),
+            (jobs.JOB_AUDIT, llm_limit),
+            (jobs.JOB_PACKAGES, llm_limit),
+        ):
             running = jobs.count_jobs(db, kind=kind, status="running")
             available = max(0, limit - running)
             if available <= 0:
@@ -321,7 +325,9 @@ class Scheduler:
         now = utcnow()
         values = settings_service.get_effective_values(db)
         active_fetch = jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="running")
-        active_llm = jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="running")
+        active_llm = jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="running") + jobs.count_jobs(
+            db, kind=jobs.JOB_PACKAGES, status="running"
+        )
         return {
             "enabled": bool(values.get("scheduler_enabled", True)),
             "running": self.running,
@@ -333,7 +339,8 @@ class Scheduler:
                 "queued": jobs.count_jobs(db, status="queued"),
                 "running": jobs.count_jobs(db, status="running"),
                 "queued_fetch": jobs.count_jobs(db, kind=jobs.JOB_FETCH, status="queued"),
-                "queued_llm": jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="queued"),
+                "queued_llm": jobs.count_jobs(db, kind=jobs.JOB_AUDIT, status="queued")
+                + jobs.count_jobs(db, kind=jobs.JOB_PACKAGES, status="queued"),
                 "failed_last_24h": jobs.count_failed_since(db, now - timedelta(hours=24)),
             },
             "last_error": self.last_error,
@@ -353,6 +360,8 @@ def _run_claimed_job(runtime: Any, job_id: int) -> None:
             fetcher.execute_fetch_job(runtime, job_id)
         elif kind == jobs.JOB_AUDIT:
             llm.execute_audit_job(runtime, job_id)
+        elif kind == jobs.JOB_PACKAGES:
+            llm.execute_packages_job(runtime, job_id)
         elif kind is not None:  # 未知任务类型：直接完成，避免死循环
             with runtime.session() as db:
                 job = db.get(Job, job_id)

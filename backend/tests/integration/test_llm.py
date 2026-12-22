@@ -261,6 +261,80 @@ def test_audit_uses_commit_context_when_release_notes_are_full_changelog_only(ap
         assert "修复登录重试" in (audit.draft_md or "")
 
 
+def test_packages_job_selects_assets_and_keeps_original_download_url(app_factory) -> None:
+    mock = LlmMock(
+        default={
+            "packages": [
+                {
+                    "asset_id": 101,
+                    "label": "Windows x64 安装包",
+                    "platform": "windows",
+                    "arch": "x64",
+                    "kind": "installer",
+                }
+            ]
+        }
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, rid, vid = _setup(client, settings)
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        release = db.get(Release, vid)
+        assert release is not None
+        release.assets_json = json.dumps(
+            [
+                {
+                    "id": 101,
+                    "name": "App-Setup.exe",
+                    "url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe",
+                    "size": 123456,
+                    "content_type": "application/octet-stream",
+                    "label": "",
+                },
+                {
+                    "id": 102,
+                    "name": "App-Setup.exe.sha256",
+                    "url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe.sha256",
+                    "size": 64,
+                    "content_type": "text/plain",
+                    "label": "",
+                },
+            ],
+            ensure_ascii=False,
+        )
+        job, created = jobs_service.enqueue_packages(db, vid)
+        assert created
+        job_id = job.id
+        db.flush()
+    client.app.state.scheduler.tick(wait=True)
+
+    assert len(mock.calls) == 1
+    user = mock.calls[0]["messages"][1]["content"]
+    assert "App-Setup.exe" in user
+    assert "App-Setup.exe.sha256" in user
+    with runtime.session() as db:
+        release = db.get(Release, vid)
+        assert release is not None
+        packages = json.loads(release.packages_json or "[]")
+        assert packages == [
+            {
+                "asset_id": 101,
+                "name": "App-Setup.exe",
+                "url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe",
+                "size": 123456,
+                "label": "Windows x64 安装包",
+                "platform": "windows",
+                "arch": "x64",
+                "kind": "installer",
+            }
+        ]
+        job = db.get(Job, job_id)
+        assert job is not None and job.status == "done"
+        calls = db.query(LlmCall).filter(LlmCall.purpose == "packages").all()
+        assert len(calls) == 1
+        assert calls[0].prompt_version == "packages_v1"
+
+
 def test_audit_high_risk_and_no_visible_changes(app_factory) -> None:
     mock = LlmMock(
         responses=[

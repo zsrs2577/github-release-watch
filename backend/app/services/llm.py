@@ -27,6 +27,11 @@ from ..prompts.audit_v3 import (
     build_summary_user_prompt,
     build_user_prompt,
 )
+from ..prompts.packages_v1 import (
+    PROMPT_VERSION as PACKAGES_PROMPT_VERSION,
+    SYSTEM_PROMPT as PACKAGES_SYSTEM_PROMPT,
+    build_user_prompt as build_packages_user_prompt,
+)
 from ..schemas.audit import (
     AuditResult,
     extract_json_object,
@@ -34,6 +39,7 @@ from ..schemas.audit import (
     parse_cached_result,
     render_draft_md,
 )
+from ..schemas.packages import parse_packages_result
 from . import jobs, search, secrets as secrets_service, settings as settings_service
 from .settings import parse_value, validate_llm_base_url
 
@@ -780,6 +786,106 @@ def mark_audit_failed(db: Session, runtime: Any, release_id: int, error_message:
     search.reindex_release(db, release_id)
     db.flush()
     return audit
+
+
+def classify_release_packages(
+    db: Session,
+    runtime: Any,
+    release: Release,
+    repo: Repo | None,
+) -> list[dict[str, Any]]:
+    """从 release 原始资产中让 LLM 挑选安装包；只保存原始下载链接。"""
+
+    try:
+        assets = json.loads(release.assets_json or "[]")
+    except (ValueError, TypeError):
+        assets = []
+    if not isinstance(assets, list) or not assets:
+        release.packages_json = "[]"
+        db.flush()
+        return []
+    cfg = build_llm_config(db, runtime)
+    if not cfg.configured:
+        raise LLMNotConfigured("LLM 未配置完整")
+    if budget_exhausted(db):
+        raise LLMBudgetExhausted("最近 24 小时 token 预算已用尽")
+    repo_full_name = f"{repo.owner}/{repo.repo}" if repo is not None else ""
+    messages = [
+        {"role": "system", "content": PACKAGES_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": build_packages_user_prompt(
+                repo_full_name=repo_full_name,
+                version=release.version,
+                published_at=to_iso(release.published_at),
+                body=release.raw_body or "",
+                assets=assets,
+            ),
+        },
+    ]
+    packages: list[dict[str, Any]] | None = None
+    last_error = ""
+    for attempt in range(2):
+        response = chat_completion(
+            db,
+            runtime,
+            cfg,
+            messages,
+            purpose="packages",
+            release_id=release.id,
+            prompt_version=PACKAGES_PROMPT_VERSION,
+        )
+        try:
+            packages = parse_packages_result(response.content, assets)
+        except ValueError as exc:
+            last_error = _sanitize(exc, 220)
+            logger.warning("版本 %s 安装包输出校验失败（第 %d 次）：%s", release.version, attempt + 1, last_error)
+            if attempt == 0:
+                messages = messages + [
+                    {"role": "assistant", "content": response.content[:4000]},
+                    {
+                        "role": "user",
+                        "content": (
+                            f"上一次输出无法通过 JSON/schema 校验：{last_error}。"
+                            "请只输出一个符合 system 中 schema 的 JSON 对象，不要包含 Markdown 代码块、解释或多余文字。"
+                        ),
+                    },
+                ]
+                continue
+            raise LLMError(f"安装包输出校验失败：{last_error}") from None
+        break
+    assert packages is not None
+    release.packages_json = json.dumps(packages, ensure_ascii=False)
+    db.flush()
+    return packages
+
+
+def execute_packages_job(runtime: Any, job_id: int) -> None:
+    """执行 release_packages 任务；失败由调度器重试，不改变审核状态。"""
+
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        if job is None or job.status != "running":
+            return
+        payload = jobs.get_job_payload(job)
+        release = db.get(Release, payload.get("release_id")) if payload.get("release_id") is not None else None
+        if release is None:
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        if release.packages_json is not None:
+            job.status = "done"
+            job.leased_until = None
+            job.updated_at = utcnow()
+            return
+        repo = db.get(Repo, release.repo_id)
+        classify_release_packages(db, runtime, release, repo)
+        job.status = "done"
+        job.leased_until = None
+        job.last_error = None
+        job.updated_at = utcnow()
+        db.flush()
 
 
 def execute_audit_job(runtime: Any, job_id: int) -> None:

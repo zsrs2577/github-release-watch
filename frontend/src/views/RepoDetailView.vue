@@ -15,6 +15,7 @@ import {
 import PageHeader from '../components/PageHeader.vue'
 import AuditStatusTag from '../components/AuditStatusTag.vue'
 import ConfidenceTag from '../components/ConfidenceTag.vue'
+import PackageLinks from '../components/PackageLinks.vue'
 import RiskTags from '../components/RiskTags.vue'
 import RunTable from '../components/RunTable.vue'
 import { isApiError } from '../api/client'
@@ -91,6 +92,10 @@ const appliedQ = ref(resolveInitialVersionQ())
 const checking = ref(false)
 const backfilling = ref(false)
 const downloading = ref(false)
+const aboutHomepage = computed(() => {
+  const value = repo.value?.about?.homepage?.trim() ?? ''
+  return /^https?:\/\//i.test(value) ? value : ''
+})
 
 async function loadDetail(silent = false): Promise<void> {
   const id = repoId.value
@@ -412,6 +417,53 @@ onMounted(() => {
         </n-card>
       </div>
 
+      <div class="overview-grid mt-16">
+        <n-card title="GitHub 简介" size="small" :bordered="true">
+          <template #header-extra>
+            <a class="link small" :href="repo.url" target="_blank" rel="noopener noreferrer">GitHub ↗</a>
+          </template>
+          <template v-if="repo.about">
+            <p class="about-description">{{ repo.about.description || '暂无简介' }}</p>
+            <div v-if="aboutHomepage" class="about-row">
+              <span class="detail-label">主页</span>
+              <a class="link" :href="aboutHomepage" target="_blank" rel="noopener noreferrer">{{ aboutHomepage }}</a>
+            </div>
+            <div v-if="repo.about.topics.length" class="about-topics">
+              <n-tag v-for="topic in repo.about.topics" :key="topic" size="small" :bordered="false" type="info">
+                {{ topic }}
+              </n-tag>
+            </div>
+            <div class="about-meta muted small">
+              <span v-if="repo.about.language">语言：{{ repo.about.language }}</span>
+              <span>Star {{ formatNumber(repo.about.stars) }}</span>
+              <span>Fork {{ formatNumber(repo.about.forks) }}</span>
+              <span v-if="repo.about.license">许可证：{{ repo.about.license }}</span>
+              <n-tag v-if="repo.about.archived" size="small" type="warning" :bordered="false">已归档</n-tag>
+            </div>
+          </template>
+          <div v-else class="muted small">GitHub 简介尚未抓取；下次检查后会自动更新。</div>
+        </n-card>
+
+        <n-card title="最新安装包" size="small" :bordered="true">
+          <template #header-extra>
+            <router-link
+              v-if="repo.latest_packages"
+              class="link small"
+              :to="{ name: 'version-detail', params: { id: repo.latest_packages.release_id } }"
+            >
+              {{ repo.latest_packages.version }} →
+            </router-link>
+          </template>
+          <template v-if="repo.latest_packages">
+            <div class="muted small mb-8">
+              来自最新一个有匹配安装包的版本 · {{ formatDateTime(repo.latest_packages.published_at) }}
+            </div>
+            <PackageLinks :packages="repo.latest_packages.packages" />
+          </template>
+          <div v-else class="muted small">最新版本没有匹配的安装包。</div>
+        </n-card>
+      </div>
+
       <n-card size="small" :bordered="true" class="mt-16">
         <template #header>
           <span>版本时间线</span>
@@ -527,3 +579,30 @@ onMounted(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.about-description {
+  margin: 0 0 10px;
+  line-height: 1.65;
+  white-space: pre-wrap;
+}
+.about-row {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+  margin-bottom: 8px;
+  overflow-wrap: anywhere;
+}
+.about-topics {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-bottom: 10px;
+}
+.about-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+</style>

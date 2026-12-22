@@ -251,8 +251,46 @@ export interface RepoStats {
 }
 
 export interface RepoDetail extends RepoSummary {
+  about: RepoAbout | null
+  latest_packages: LatestPackages | null
   stats: RepoStats
   recent_runs: Run[]
+}
+
+export interface RepoAbout {
+  description: string
+  homepage: string
+  topics: string[]
+  language: string
+  stars: number
+  forks: number
+  license: string
+  archived: boolean
+  default_branch: string
+  pushed_at: string
+}
+
+export type PackagePlatform = 'windows' | 'linux' | 'macos' | 'other'
+export type PackageArch = 'x64' | 'x86' | 'arm64' | 'universal' | 'unknown'
+export type PackageKind = 'installer' | 'portable' | 'archive' | 'package' | 'other'
+
+export interface ReleasePackage {
+  asset_id: number
+  name: string
+  url: string
+  size: number
+  label: string
+  platform: PackagePlatform
+  arch: PackageArch
+  kind: PackageKind
+}
+
+export interface LatestPackages {
+  release_id: number
+  version: string
+  published_at: string | null
+  source_url: string | null
+  packages: ReleasePackage[]
 }
 
 export interface RepoCreatePayload {
@@ -398,6 +436,7 @@ export interface ReleaseDetail {
   refetch_attempted_at: string | null
   raw_hash: string | null
   fetched_at: string
+  packages: ReleasePackage[]
   audit: AuditDetail | null
 }
 

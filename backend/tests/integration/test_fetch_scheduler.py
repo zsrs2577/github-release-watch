@@ -28,6 +28,7 @@ def _release(
     draft: bool = False,
     published: str | None = "2026-12-01T10:00:00Z",
     repo: str = "acme/app",
+    assets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     return {
         "tag_name": version,
@@ -37,6 +38,7 @@ def _release(
         "prerelease": prerelease,
         "published_at": published,
         "html_url": f"https://github.com/{repo}/releases/tag/{version}",
+        "assets": assets or [],
     }
 
 
@@ -74,6 +76,7 @@ class FakeGitHub:
         reject_token: bool = False,
         fail_user: bool = False,
         slow_repos: set[str] | None = None,
+        about: dict[str, Any] | None = None,
     ) -> None:
         self.releases = releases or []
         self.tags = tags if tags is not None else []
@@ -88,6 +91,7 @@ class FakeGitHub:
         self.reject_token = reject_token
         self.fail_user = fail_user
         self.slow_repos = slow_repos or set()
+        self.about = about
         self.requests: list[str] = []
         self.git_calls: list[str] = []
         self.auth_headers: list[str | None] = []
@@ -136,6 +140,8 @@ class FakeGitHub:
                 if self.fail_user:
                     return httpx.Response(500, json={"message": "user failure"})
                 return httpx.Response(200, json={"login": "octocat", "avatar_url": None})
+            if self.about is not None and path.count("/") == 3:
+                return httpx.Response(200, json=self.about)
             return httpx.Response(404, json={"message": "not found"})
         if host == "github.com" and path.endswith("/releases.atom"):
             if self.fail_atom or self.atom is None:
@@ -289,6 +295,69 @@ def test_fetch_api_plus_git_baseline_and_existing_rerun(app_factory) -> None:
     assert meta2["updated_versions"] == []
     with client.app.state.runtime.session() as db:
         assert db.query(Release).count() == 3
+
+
+def test_fetch_stores_release_assets_and_repo_about(app_factory) -> None:
+    fake = FakeGitHub(
+        releases=[
+            _release(
+                "v1.0.0",
+                "notes",
+                assets=[
+                    {
+                        "id": 101,
+                        "name": "App-Setup.exe",
+                        "size": 123456,
+                        "content_type": "application/octet-stream",
+                        "browser_download_url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe",
+                    }
+                ],
+            )
+        ],
+        git_tags=["v1.0.0"],
+        about={
+            "description": "A useful app",
+            "homepage": "https://example.com/app",
+            "topics": ["windows", "tool"],
+            "language": "Rust",
+            "stargazers_count": 42,
+            "forks_count": 3,
+            "license": {"spdx_id": "MIT"},
+            "archived": False,
+            "default_branch": "main",
+            "pushed_at": "2026-12-01T10:00:00Z",
+        },
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+
+    with client.app.state.runtime.session() as db:
+        release = db.query(Release).filter(Release.version == "v1.0.0").one()
+        assets = json.loads(release.assets_json or "[]")
+        assert assets == [
+            {
+                "id": 101,
+                "name": "App-Setup.exe",
+                "url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe",
+                "size": 123456,
+                "content_type": "application/octet-stream",
+                "label": "",
+            }
+        ]
+        assert release.packages_json is None
+        repo_row = db.get(Repo, rid)
+        about = json.loads(repo_row.about_json or "{}")
+        assert about["description"] == "A useful app"
+        assert about["topics"] == ["windows", "tool"]
+        assert about["stars"] == 42
+        assert about["license"] == "MIT"
+        assert repo_row.about_fetched_at is not None
+        # 未配置 LLM 时只保存资产，不创建选包任务
+        assert db.query(Job).count() == 1
 
 
 def test_fetch_channel_any_and_baseline_entries_override(app_factory) -> None:
