@@ -654,9 +654,34 @@ def test_repo_and_version_expose_packages_and_about(client, settings) -> None:
         "arch": "x64",
         "kind": "installer",
     }
+    legacy_linux = {
+        "asset_id": 102,
+        "name": "app-linux-amd64.tar.gz",
+        "url": "https://github.com/acme/app/releases/download/v1.1.0/app-linux-amd64.tar.gz",
+        "size": 234567,
+        "label": "Linux x86_64 便携包",
+        "platform": "linux",
+        "arch": "x64",
+        "kind": "portable",
+    }
+    package_macos = {
+        "asset_id": 103,
+        "name": "app-macos-arm64.dmg",
+        "url": "https://github.com/acme/app/releases/download/v1.1.0/app-macos-arm64.dmg",
+        "size": 345678,
+        "label": "macOS ARM64 安装包",
+        "platform": "macos",
+        "arch": "arm64",
+        "kind": "installer",
+    }
+    expected_packages = [package, {**legacy_linux, "label": "Ubuntu/Debian x86_64 便携包"}]
     runtime = client.app.state.runtime
     with runtime.session() as db:
-        for release_id, packages in ((old_id, [package]), (latest_with_packages, [package]), (no_packages, [])):
+        for release_id, packages in (
+            (old_id, [package, legacy_linux, package_macos]),
+            (latest_with_packages, [package, legacy_linux, package_macos]),
+            (no_packages, []),
+        ):
             release = db.get(Release, release_id)
             assert release is not None
             release.packages_json = json.dumps(packages, ensure_ascii=False)
@@ -671,9 +696,9 @@ def test_repo_and_version_expose_packages_and_about(client, settings) -> None:
     detail = client.get(f"/api/repos/{rid}").json()
     assert detail["about"]["description"] == "A useful app"
     assert detail["latest_packages"]["version"] == "v1.1.0"
-    assert detail["latest_packages"]["packages"] == [package]
+    assert detail["latest_packages"]["packages"] == expected_packages
     version = client.get(f"/api/versions/{latest_with_packages}").json()
-    assert version["packages"] == [package]
+    assert version["packages"] == expected_packages
     no_package_version = client.get(f"/api/versions/{no_packages}").json()
     assert no_package_version["packages"] == []
 

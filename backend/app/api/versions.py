@@ -47,7 +47,7 @@ def _detail(db: Session, release: Release) -> dict:
     repo = db.get(Repo, release.repo_id)
     assert repo is not None
     audit = review.get_audit(db, release.id)
-    return release_detail(release, repo, audit)
+    return release_detail(release, repo, audit, db)
 
 
 @router.get("/{release_id}")
