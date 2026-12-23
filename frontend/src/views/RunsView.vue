@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import { NAlert, NButton, NCard, NSelect, NSpin } from 'naive-ui'
+import { NAlert, NButton, NCard, NPagination, NSelect, NSpin } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import RunTable from '../components/RunTable.vue'
 import AuditJobTable from '../components/AuditJobTable.vue'
@@ -165,10 +165,10 @@ const runStatTiles = computed<
   ]
 })
 
-const auditStatTiles = computed<
-  { key: AuditJobStatus; label: string; value: number | null; sub: string; tone: string; active: boolean }[]
+const jobStatTiles = computed<
+  { key: AuditJobStatus; label: string; value: number | null; sub: string; tone: string }[]
 >(() => {
-  const counts = summary.value?.audit_jobs
+  const counts = summary.value?.jobs
   const failedSub = counts
     ? counts.failed_last_24h > 0
       ? `近 24 小时 ${formatNumber(counts.failed_last_24h)} 次失败（failed）`
@@ -181,23 +181,20 @@ const auditStatTiles = computed<
       value: counts?.queued ?? null,
       sub: '排队等待调度（queued）',
       tone: 'text-warning',
-      active: auditJobStatusFilter.value === 'queued',
     },
     {
       key: 'running',
       label: '运行中任务',
       value: counts?.running ?? null,
-      sub: '正在执行审核（running）',
+      sub: '正在执行（running）',
       tone: 'text-info',
-      active: auditJobStatusFilter.value === 'running',
     },
     {
       key: 'done',
       label: '已完成任务',
       value: counts?.done ?? null,
-      sub: '历史完成审核（done）',
+      sub: '历史已完成任务（done）',
       tone: '',
-      active: auditJobStatusFilter.value === 'done',
     },
     {
       key: 'failed',
@@ -205,7 +202,6 @@ const auditStatTiles = computed<
       value: counts?.failed ?? null,
       sub: failedSub,
       tone: 'text-danger',
-      active: auditJobStatusFilter.value === 'failed',
     },
   ]
 })
@@ -214,11 +210,8 @@ function selectRunStatus(status: RunTileStatus): void {
   statusFilter.value = status !== '' && statusFilter.value === status ? '' : status
 }
 
-function selectAuditStatus(status: AuditJobStatus): void {
-  auditJobStatusFilter.value = auditJobStatusFilter.value === status ? '' : status
-  void nextTick(() => {
-    document.getElementById('audit-jobs-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
-  })
+function openJobRecords(status: AuditJobStatus = 'queued'): void {
+  void router.push({ name: 'run-records', query: { tab: 'jobs', job_status: status } })
 }
 
 async function loadRepos(): Promise<void> {
@@ -360,9 +353,12 @@ onMounted(() => {
   <div class="page">
     <PageHeader
       title="运行记录"
-      description="顶部统计当前运行与审核任务情况；下方可筛选、分页查看完整运行记录与审核任务记录，点击「查看/详情」进入独立详情页查看完整错误、meta 与任务载荷。"
+      description="顶部统计当前运行与全部任务情况；点击「查看全部记录」进入全部记录页查看所有任务/运行/审核任务，下方可筛选、分页并点击「查看」进入独立详情页。"
     >
       <template #actions>
+        <n-button type="primary" secondary @click="router.push({ name: 'run-records' })">
+          查看全部记录
+        </n-button>
         <n-button :loading="refreshing || auditJobsLoading || summaryLoading" @click="refreshAll">刷新</n-button>
       </template>
     </PageHeader>
@@ -376,7 +372,12 @@ onMounted(() => {
 
     <div v-if="summary || summaryLoading" class="runs-summary">
       <div class="runs-summary-group">
-        <div class="runs-summary-heading">抓取运行</div>
+        <div class="runs-summary-heading">
+          <span>抓取运行</span>
+          <router-link class="link small" :to="{ name: 'run-records', query: { tab: 'runs' } }">
+            查看完整运行记录 →
+          </router-link>
+        </div>
         <div class="stat-grid stat-grid--4 runs-stat-grid">
           <button
             v-for="tile in runStatTiles"
@@ -396,16 +397,19 @@ onMounted(() => {
         </div>
       </div>
       <div class="runs-summary-group">
-        <div class="runs-summary-heading">审核任务</div>
+        <div class="runs-summary-heading">
+          <span>全部任务</span>
+          <router-link class="link small" :to="{ name: 'run-records', query: { tab: 'jobs' } }">
+            查看全部任务记录 →
+          </router-link>
+        </div>
         <div class="stat-grid stat-grid--4 runs-stat-grid">
           <button
-            v-for="tile in auditStatTiles"
+            v-for="tile in jobStatTiles"
             :key="tile.key"
             type="button"
             class="stat-card stat-card--link stat-card--button"
-            :class="{ 'stat-card--active': tile.active }"
-            :aria-pressed="tile.active"
-            @click="selectAuditStatus(tile.key)"
+            @click="openJobRecords(tile.key)"
           >
             <span class="stat-label">{{ tile.label }}</span>
             <span class="stat-value" :class="tile.tone">

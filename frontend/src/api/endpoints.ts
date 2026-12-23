@@ -18,6 +18,9 @@ import type {
   IconLibraryItem,
   IconResolvePayload,
   IconResolveResponse,
+  JobDetail,
+  JobItem,
+  JobListQuery,
   LlmTestRequest,
   LlmTestResponse,
   Paginated,
@@ -215,6 +218,13 @@ export const auditJobsApi = {
     apiRequest<Paginated<AuditJob>>('/api/audit-jobs', { query: { ...query } }),
 
   get: (id: number) => apiRequest<AuditJobDetail>(`/api/audit-jobs/${id}`),
+}
+
+export const jobsApi = {
+  list: (query: JobListQuery) =>
+    apiRequest<Paginated<JobItem>>('/api/jobs', { query: { ...query } }),
+
+  get: (id: number) => apiRequest<JobDetail>(`/api/jobs/${id}`),
 }
 
 export const statusApi = {

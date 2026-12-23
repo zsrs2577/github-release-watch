@@ -4,15 +4,15 @@ import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NEmpty, NSpin, NTag } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import { isApiError } from '../api/client'
-import { auditJobsApi } from '../api/endpoints'
-import type { AuditJobDetail } from '../api/types'
+import { jobsApi } from '../api/endpoints'
+import type { JobDetail } from '../api/types'
 import { errorText } from '../utils/feedback'
 import { formatDateTime, formatNumber, prettyJson } from '../utils/format'
 import {
   auditJobStatusLabels,
   auditJobStatusTagTypes,
-  auditTriggerLabels,
-  triggerLabels,
+  jobKindLabel,
+  jobTriggerLabel,
 } from '../utils/labels'
 import { goBackOr } from '../utils/navigation'
 
@@ -20,16 +20,11 @@ const route = useRoute()
 const router = useRouter()
 const jobId = computed(() => Number(route.params.id))
 
-const job = ref<AuditJobDetail | null>(null)
+const job = ref<JobDetail | null>(null)
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
 const notFound = ref(false)
-
-function triggerLabel(trigger: string | null): string {
-  if (!trigger) return '—'
-  return auditTriggerLabels[trigger] ?? triggerLabels[trigger as keyof typeof triggerLabels] ?? trigger
-}
 
 async function load(silent = false): Promise<void> {
   const target = jobId.value
@@ -42,7 +37,7 @@ async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   if (silent) refreshing.value = true
   try {
-    const response = await auditJobsApi.get(target)
+    const response = await jobsApi.get(target)
     if (target !== jobId.value) return
     job.value = response
     error.value = ''
@@ -63,7 +58,7 @@ async function load(silent = false): Promise<void> {
 watch(
   () => route.params.id,
   () => {
-    if (route.name !== 'audit-job-detail') return
+    if (route.name !== 'job-detail') return
     job.value = null
     void load()
   },
@@ -77,10 +72,10 @@ onMounted(() => {
 <template>
   <div class="page">
     <PageHeader
-      :title="job ? `审核任务 #${job.id}` : '审核任务详情'"
-      description="查看单条审核任务的完整状态、尝试次数、时间/租约、最近错误与任务载荷。"
-      :back-to="{ name: 'runs' }"
-      back-label="返回运行记录"
+      :title="job ? `任务 #${job.id} · ${jobKindLabel(job.kind)}` : '任务详情'"
+      description="查看单条后台任务（抓取/审核/安装包/简介等）的完整状态、尝试次数、时间/租约、最近错误与任务载荷。"
+      :back-to="{ name: 'run-records', query: { tab: 'jobs' } }"
+      back-label="返回全部记录"
     >
       <template #actions>
         <n-button
@@ -103,18 +98,18 @@ onMounted(() => {
 
     <div v-if="loading" class="center-state">
       <n-spin size="medium" />
-      <p class="muted">正在加载审核任务详情…</p>
+      <p class="muted">正在加载任务详情…</p>
     </div>
 
     <div v-else-if="notFound" class="empty-card">
-      <n-empty description="审核任务不存在">
+      <n-empty description="任务不存在">
         <template #extra>
-          <n-button type="primary" @click="goBackOr(router, { name: 'runs' })">返回运行记录</n-button>
+          <n-button type="primary" @click="goBackOr(router, { name: 'run-records', query: { tab: 'jobs' } })">返回全部记录</n-button>
         </template>
       </n-empty>
     </div>
 
-    <n-alert v-else-if="error && !job" type="error" :bordered="false" title="加载审核任务详情失败">
+    <n-alert v-else-if="error && !job" type="error" :bordered="false" title="加载任务详情失败">
       {{ error }}
       <div class="alert-actions">
         <n-button size="small" @click="load()">重试</n-button>
@@ -123,14 +118,18 @@ onMounted(() => {
 
     <template v-else-if="job">
       <n-alert v-if="error" type="warning" :bordered="false" class="mb-12">
-        刷新审核任务详情失败：{{ error }}
+        刷新任务详情失败：{{ error }}
       </n-alert>
 
       <n-card size="small" title="任务详情" :bordered="true" class="mb-16">
         <div class="detail-grid">
           <div class="detail-item">
             <span class="detail-label">任务</span>
-            <span>#{{ job.id }}（{{ job.kind }}）</span>
+            <span>#{{ job.id }}</span>
+          </div>
+          <div class="detail-item">
+            <span class="detail-label">任务类型</span>
+            <span>{{ jobKindLabel(job.kind) }} <span class="muted small">（{{ job.kind }}）</span></span>
           </div>
           <div class="detail-item">
             <span class="detail-label">状态</span>
@@ -166,7 +165,7 @@ onMounted(() => {
           </div>
           <div class="detail-item">
             <span class="detail-label">触发方式</span>
-            <span>{{ triggerLabel(job.trigger) }}</span>
+            <span>{{ jobTriggerLabel(job.kind, job.trigger) }}</span>
           </div>
           <div class="detail-item">
             <span class="detail-label">尝试次数</span>

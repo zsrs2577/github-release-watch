@@ -842,6 +842,10 @@ button {
 }
 
 .runs-summary-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin-bottom: 8px;
   color: var(--color-text-muted);
   font-size: 12px;
@@ -2472,4 +2476,16 @@ button {
   .settings-layout {
     grid-template-columns: minmax(0, 1fr);
   }
+}
+
+/* --------------------------------------------------------------------------
+ * 全部记录页
+ * -------------------------------------------------------------------------- */
+
+.records-tabs {
+  margin-top: 4px;
+}
+
+.records-tabs .n-tabs-nav {
+  margin-bottom: 12px;
 }

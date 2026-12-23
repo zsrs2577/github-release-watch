@@ -90,6 +90,36 @@ export const auditTriggerLabels: Record<string, string> = {
   auto_retry: '失败自动重试',
 }
 
+export const jobKindLabels: Record<string, string> = {
+  fetch_repo: '抓取仓库',
+  audit_release: '审核版本',
+  release_packages: '安装包分类',
+  repo_about: '简介翻译',
+  repo_about_refresh: '简介刷新',
+}
+
+export const jobKindOptions = [
+  { label: '全部任务类型', value: '' },
+  { label: '抓取仓库（fetch_repo）', value: 'fetch_repo' },
+  { label: '审核版本（audit_release）', value: 'audit_release' },
+  { label: '安装包分类（release_packages）', value: 'release_packages' },
+  { label: '简介翻译（repo_about）', value: 'repo_about' },
+  { label: '简介刷新（repo_about_refresh）', value: 'repo_about_refresh' },
+]
+
+export function jobKindLabel(kind: string | null | undefined): string {
+  if (!kind) return '—'
+  return jobKindLabels[kind] ?? kind
+}
+
+export function jobTriggerLabel(kind: string | null | undefined, trigger: string | null): string {
+  if (!trigger) return '—'
+  if (kind === 'audit_release' || kind === 'release_packages') {
+    return auditTriggerLabels[trigger] ?? triggerLabels[trigger as RunTrigger] ?? trigger
+  }
+  return auditTriggerLabels[trigger] ?? triggerLabels[trigger as RunTrigger] ?? trigger
+}
+
 export const channelOptions: { label: string; value: RepoChannel }[] = [
   { label: '仅稳定版（stable）', value: 'stable' },
   { label: '全部版本（any）', value: 'any' },
