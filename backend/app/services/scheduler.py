@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import threading
+import time
 from datetime import timedelta
 from typing import Any
 
@@ -56,6 +57,8 @@ class Scheduler:
         self._closed = False
         self.last_tick_at: Any = None
         self.last_error: str | None = None
+        # 单进程部署：启动时不可能有其他进程正在执行任务，running 只能是上次进程遗留。
+        self.recover_interrupted_jobs()
         if start_thread:
             self.start()
 
@@ -78,18 +81,72 @@ class Scheduler:
         self._wake_event.set()
 
     def stop(self, timeout: float = 10.0) -> None:
+        """停止领取新任务；仍在运行的任务会被放回队列，等待下次启动继续。"""
+
         if self._closed:
             return
         self._closed = True
         self._stop_event.set()
         self._wake_event.set()
+        deadline = time.monotonic() + max(0.0, timeout)
         thread = self._thread
         if thread is not None and thread.is_alive():
-            thread.join(timeout=timeout)
-        self._wait_futures(timeout)
-        self._fetch_pool.shutdown(wait=False, cancel_futures=False)
-        self._llm_pool.shutdown(wait=False, cancel_futures=False)
+            thread.join(timeout=max(0.0, deadline - time.monotonic()))
+        self._wait_futures(max(0.0, deadline - time.monotonic()))
+        try:
+            requeued = self.requeue_running_jobs(
+                "服务停止：任务被中断，已重新排队（不计入失败重试）",
+                decrement_attempts=True,
+            )
+        except Exception:  # pragma: no cover - 关机路径不得抛出
+            logger.exception("停止时重新排队运行中任务失败")
+        else:
+            if requeued:
+                logger.warning("服务停止：%s 个运行中任务已重新排队", requeued)
+        self._fetch_pool.shutdown(wait=False, cancel_futures=True)
+        self._llm_pool.shutdown(wait=False, cancel_futures=True)
         self._thread = None
+
+    def requeue_running_jobs(self, reason: str, *, decrement_attempts: bool = False) -> int:
+        """把仍标记为 running 的任务放回队列；返回处理数量。
+
+        ``decrement_attempts`` 用于计划内关闭：中断并非任务失败，回退本次尝试计数。
+        崩溃/强杀场景走启动回收，保留尝试次数，避免异常任务无限重试。
+        """
+
+        with self.runtime.session() as db:
+            rows = (
+                db.execute(select(Job).where(Job.status == "running").order_by(Job.id.asc()))
+                .scalars()
+                .all()
+            )
+            if not rows:
+                return 0
+            now = utcnow()
+            for job in rows:
+                job.status = "queued"
+                job.leased_until = None
+                job.available_at = now
+                if decrement_attempts:
+                    job.attempts = max(0, int(job.attempts or 0) - 1)
+                job.last_error = reason
+                job.updated_at = now
+            db.flush()
+        return len(rows)
+
+    def recover_interrupted_jobs(self) -> int:
+        """启动时立即回收上次进程遗留的 running 任务，无需等待租约过期。"""
+
+        try:
+            recovered = self.requeue_running_jobs(
+                "服务重启：上次未完成的任务已重新排队"
+            )
+        except Exception:  # pragma: no cover - 启动不得因回收失败中断
+            logger.exception("启动时回收中断任务失败")
+            return 0
+        if recovered:
+            logger.warning("服务启动：回收 %s 个上次中断的运行中任务", recovered)
+        return recovered
 
     def _poll_seconds(self) -> float:
         try:
@@ -109,7 +166,6 @@ class Scheduler:
             poll = self._poll_seconds()
             self._wake_event.wait(poll)
             self._wake_event.clear()
-        self._wait_futures(8.0)
 
     # ------------------------------------------------------------------
     # tick
@@ -229,7 +285,7 @@ class Scheduler:
 
     def _claim_jobs(self, db: Session, values: dict[str, Any], now: Any) -> list[tuple[str, int]]:
         fetch_limit = int(values.get("fetch_concurrency", 2))
-        llm_limit = int(values.get("llm_concurrency", 2))
+        llm_limit = int(values.get("llm_concurrency", 3))
         lease_seconds = int(values.get("job_lease_seconds", 600))
         claimed: list[tuple[str, int]] = []
         for kind, limit in (

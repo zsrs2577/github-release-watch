@@ -41,6 +41,8 @@ def build_settings(tmp_path: Path, **overrides: Any) -> AppSettings:
         "start_scheduler": False,
         "log_to_file": False,
         "frontend_dist": dist,
+        # 测试不访问真实 GitHub，置 0 避免每两次请求之间 sleep；生产默认 1 秒。
+        "seed_settings": {"github_request_interval_seconds": "0"},
     }
     defaults.update(overrides)
     return AppSettings(**defaults)

@@ -1237,6 +1237,64 @@ def test_scheduler_lease_reclaim_requeues_and_fails(app_factory) -> None:
         assert "租约过期" in (audit_row.error or "")
 
 
+def test_scheduler_startup_recovers_interrupted_running_job(app_factory, tmp_path: Path) -> None:
+    """模拟进程崩溃：重启后遗留 running 任务立即回队并继续执行，不必等租约过期。"""
+
+    fake = FakeGitHub(releases=[_release("v1.0.0", "recovered")], git_tags=["v1.0.0"])
+    shared = tmp_path / "shared"
+    client1, settings1 = _open_github(app_factory, fake, data_dir=shared)
+    headers = auth_headers(login(client1, settings1))
+    repo = create_repo(client1, headers)
+    runtime = client1.app.state.runtime
+    with runtime.session() as db:
+        job, _ = jobs_service.enqueue_fetch(db, repo["id"], "manual")
+        job.status = "running"
+        job.attempts = 2
+        job.leased_until = utcnow() + timedelta(minutes=10)
+        job_id = job.id
+        db.flush()
+    client2, settings2 = _open_github(app_factory, fake, data_dir=shared)
+    runtime2 = client2.app.state.runtime
+    with runtime2.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.leased_until is None
+        assert job.attempts == 2  # 崩溃中断不计为失败，尝试次数保留
+        assert "服务重启" in (job.last_error or "")
+    client2.app.state.scheduler.tick(wait=True)
+    with runtime2.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "done"
+        assert job.attempts == 3
+        runs = db.query(Run).all()
+        assert len(runs) == 1 and runs[0].status == "success"
+        assert db.query(Release).count() == 1
+
+
+def test_scheduler_stop_requeues_running_jobs(app_factory) -> None:
+    """计划内停止（如容器升级）时，运行中任务回队且不消耗尝试次数。"""
+
+    fake = FakeGitHub(releases=[_release("v1.0.0", "one")], git_tags=["v1.0.0"])
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        job, _ = jobs_service.enqueue_fetch(db, repo["id"], "manual")
+        job.status = "running"
+        job.attempts = 1
+        job.leased_until = utcnow() + timedelta(minutes=10)
+        job_id = job.id
+        db.flush()
+    client.app.state.scheduler.stop()
+    with runtime.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.leased_until is None
+        assert job.attempts == 0  # 停止中断不计入失败重试
+        assert "服务停止" in (job.last_error or "")
+
+
 def test_scheduler_concurrency_and_priority(app_factory) -> None:
     fake = FakeGitHub(
         releases=[_release("v1.0.0", "one")],

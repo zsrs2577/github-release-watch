@@ -355,7 +355,7 @@ docker exec -it release-watch-app python -m app.cli totp reset
 
 ### 6.1 升级
 
-1. 先备份（第 6.3 节），尤其是升级前。
+1. 先备份（第 6.3 节），尤其是升级前。容器升级/停止时，调度器会把仍处于 `running` 的任务立即回队（不消耗失败重试次数），新容器启动时会立即回收上次遗留的 `running` 任务；compose 已设置 `stop_grace_period: 30s`，请不要改用更短的停止宽限，以免中断状态持久化。
 2. 拉取并启动新标签（数据库迁移通常在后端启动时自动执行；也可先手动执行
    `docker exec release-watch-app python -m app.cli migrate`，以实际实现为准）：
 

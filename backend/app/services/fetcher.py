@@ -112,7 +112,12 @@ def execute_about_refresh_job(runtime: Any, job_id: int) -> None:
         token = github_oauth.ensure_valid_access_token(runtime)
         # 网络请求期间不持有 SQLite 写事务。
         db.commit()
-        client = github.build_http_client(runtime, proxy=proxy, timeout=timeout)
+        client = github.build_http_client(
+            runtime,
+            proxy=proxy,
+            timeout=timeout,
+            interval=github.request_interval(values),
+        )
         try:
             fetched = github.fetch_repo_about(
                 client,

@@ -5,6 +5,7 @@ from __future__ import annotations
 import html
 import re
 import subprocess
+import threading
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
@@ -139,14 +140,46 @@ class CommitSource:
 # ---------------------------------------------------------------------------
 
 
+_REQUEST_PACE_LOCK = threading.Lock()
+_REQUEST_PACE_LAST = 0.0
+
+
+def request_interval(values: dict[str, Any] | None) -> float:
+    """读取 GitHub 请求最小间隔设置（秒）；用于避免连续请求触发风控。"""
+
+    if not values:
+        return 0.0
+    try:
+        seconds = float(values.get("github_request_interval_seconds", 1.0))
+    except (TypeError, ValueError):
+        seconds = 1.0
+    return max(0.0, min(60.0, seconds))
+
+
+def pace_request(interval: float) -> None:
+    """进程级限速：保证两次 GitHub 出站请求至少间隔 ``interval`` 秒。"""
+
+    interval = max(0.0, min(60.0, float(interval or 0.0)))
+    if interval <= 0:
+        return
+    global _REQUEST_PACE_LAST
+    with _REQUEST_PACE_LOCK:
+        now = time.monotonic()
+        wait = _REQUEST_PACE_LAST + interval - now
+        if wait > 0:
+            time.sleep(wait)
+        _REQUEST_PACE_LAST = time.monotonic()
+
+
 def build_http_client(
     runtime: Any,
     *,
     proxy: str | None = None,
     timeout: float = 20.0,
     transport: Any = None,
+    interval: float = 0.0,
 ) -> httpx.Client:
-    """构造带超时/代理/可选测试 transport 的 httpx 客户端。"""
+    """构造带超时/代理/可选测试 transport 的 httpx 客户端；``interval`` 为请求最小间隔。"""
 
     transport_obj = transport if transport is not None else getattr(runtime.config, "github_transport", None)
     kwargs: dict[str, Any] = {
@@ -158,7 +191,10 @@ def build_http_client(
         kwargs["transport"] = transport_obj
     elif proxy:
         kwargs["proxy"] = proxy
-    return httpx.Client(**kwargs)
+    client = httpx.Client(**kwargs)
+    if interval > 0:
+        client.event_hooks["request"].append(lambda request: pace_request(interval))
+    return client
 
 
 def _retry_delay(response: httpx.Response) -> float:
@@ -501,6 +537,7 @@ def git_ls_remote(
     *,
     proxy: str | None,
     timeout: float = 60.0,
+    interval: float = 0.0,
 ) -> tuple[list[str] | None, str]:
     """用 ``git ls-remote --tags --refs`` 枚举全部 tag；返回 ``(tags, detail)``。"""
 
@@ -511,6 +548,7 @@ def git_ls_remote(
             return tags[0], str(tags[1])
         return list(tags or []), f"{len(tags or [])} tags"
 
+    pace_request(interval)
     web_base = runtime.config.github_web_base
     url = f"{web_base}/{owner}/{repo}"
     cmd = ["git"]
@@ -762,7 +800,9 @@ def fetch_commit_context(
     timeout = float(values.get("github_request_timeout_seconds", 20))
     retries = int(values.get("github_request_retries", 2))
     api_base = runtime.config.github_api_base.rstrip("/")
-    client = build_http_client(runtime, proxy=proxy, timeout=timeout)
+    client = build_http_client(
+        runtime, proxy=proxy, timeout=timeout, interval=request_interval(values)
+    )
     try:
         if source.kind == "compare":
             url = (
@@ -916,7 +956,9 @@ def discover_remote_versions(
     proxy = resolve_proxy(values, repo)
     owns_client = client is None
     if client is None:
-        client = build_http_client(runtime, proxy=proxy, timeout=timeout)
+        client = build_http_client(
+            runtime, proxy=proxy, timeout=timeout, interval=request_interval(values)
+        )
 
     discovery = FetchDiscovery()
     releases: list[RemoteVersion] = []
@@ -955,7 +997,12 @@ def discover_remote_versions(
 
     def git_tags() -> tuple[list[RemoteVersion] | None, str]:
         tags, detail = git_ls_remote(
-            runtime, repo.owner, repo.repo, proxy=proxy, timeout=max(30.0, min(120.0, timeout * 3))
+            runtime,
+            repo.owner,
+            repo.repo,
+            proxy=proxy,
+            timeout=max(30.0, min(120.0, timeout * 3)),
+            interval=request_interval(values),
         )
         if tags is None:
             return None, detail

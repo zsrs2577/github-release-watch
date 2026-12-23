@@ -32,6 +32,7 @@ EXPECTED_VALUE_KEYS = {
     "github_oauth_scopes",
     "github_request_timeout_seconds",
     "github_request_retries",
+    "github_request_interval_seconds",
     "github_proxy",
     "llm_base_url",
     "llm_model",
@@ -79,12 +80,15 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["scheduler_enabled"] is True
     assert body["values"]["scheduler_poll_seconds"] == 5
     assert body["values"]["fetch_concurrency"] == 2
-    assert body["values"]["llm_concurrency"] == 2
+    assert body["values"]["llm_concurrency"] == 3
     assert body["values"]["job_lease_seconds"] == 600
     assert body["values"]["job_max_attempts"] == 3
     assert body["values"]["github_oauth_scopes"] == "read:user"
     assert body["values"]["github_request_timeout_seconds"] == 20
     assert body["values"]["github_request_retries"] == 2
+    # 测试夹具把请求间隔种子设为 0，避免调度/抓取测试变慢；默认值仍为 1 秒。
+    assert body["values"]["github_request_interval_seconds"] == 0
+    assert body["defaults"]["github_request_interval_seconds"] == 1.0
     assert body["values"]["llm_temperature"] == 0.2
     assert body["values"]["llm_timeout_seconds"] == 120
     assert body["values"]["llm_max_output_tokens"] == 4096
@@ -180,6 +184,7 @@ def test_update_non_sensitive_and_persist(client, settings) -> None:
         "github_oauth_scopes": "read:user repo",
         "github_request_timeout_seconds": 30,
         "github_request_retries": 1,
+        "github_request_interval_seconds": 2.5,
         "llm_model": "m1",
         "llm_temperature": 0.7,
         "llm_timeout_seconds": 60,

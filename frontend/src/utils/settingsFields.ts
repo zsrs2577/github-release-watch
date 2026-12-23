@@ -114,14 +114,6 @@ export const settingGroups: SettingGroupDef[] = [
         description: '全局同时执行的抓取任务上限。',
       },
       {
-        key: 'llm_concurrency',
-        label: 'LLM 审核并发数',
-        control: 'number',
-        min: 1,
-        max: 8,
-        description: '全局同时执行的审核任务上限。',
-      },
-      {
         key: 'job_lease_seconds',
         label: '任务租约时长',
         control: 'number',
@@ -193,6 +185,17 @@ export const settingGroups: SettingGroupDef[] = [
         min: 0,
         max: 5,
         description: '网络/5xx 重试次数；429 遵循 Retry-After，不无限重试。',
+      },
+      {
+        key: 'github_request_interval_seconds',
+        label: 'GitHub 请求最小间隔',
+        control: 'number',
+        min: 0,
+        max: 10,
+        step: 0.1,
+        decimal: true,
+        unit: '秒',
+        description: '两次 GitHub 出站请求之间的最小间隔，默认 1 秒；0 表示不限制。用于避免连续快速请求触发 GitHub 风控。',
       },
       {
         key: 'github_proxy',
@@ -286,6 +289,14 @@ export const settingGroups: SettingGroupDef[] = [
         min: 0,
         max: 10,
         description: 'LLM 调用失败后的重试次数。',
+      },
+      {
+        key: 'llm_concurrency',
+        label: '同时审核并发数',
+        control: 'number',
+        min: 1,
+        max: 8,
+        description: '全局同时执行的自动审核任务上限，默认 3。',
       },
       {
         key: 'llm_auto_audit',

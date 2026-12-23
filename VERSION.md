@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.34.1**（dev-dev 分支，0.34.x 开发线）
+当前版本：**0.34.2**（dev-dev 分支，0.34.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -114,6 +114,24 @@
 ## 版本变更记录
 
 ### 0.34.x（当前开发线）
+
+- **0.34.2**（dev-dev）：**新建仓库默认值修复、LLM 并发默认 3、GitHub 请求间隔与任务中断恢复**。
+
+  · 修复：新建仓库弹窗此前写死 `channel=stable` / `source_strategy=auto` 并在创建请求中总是携带，
+    覆盖设置页「新仓库默认渠道/默认来源策略」。现在 `ReposView` 加载 `/api/settings`，
+    新建表单按设置值初始化（加载失败回退后端默认）；
+  · 新增设置：`llm_concurrency` 默认值改为 3，并把「同时审核并发数」移到设置页「LLM 审核」分组；
+    新增 `github_request_interval_seconds`（默认 1 秒，0–10，0 表示不限制），设置页「GitHub OAuth 与网络」
+    分组新增「GitHub 请求最小间隔」；抓取/连通性测试/commit 上下文等 GitHub 出站请求在进程内按该间隔
+    全局限速（`github.pace_request`），git ls-remote 同样生效，降低触发 GitHub 风控的风险；
+  · 任务状态恢复（升级容器场景）：调度器停止时不再只是等待——`Scheduler.stop()` 停止领取新任务、
+    短暂等待在途任务，随后把仍处于 `running` 的任务立即回队（清除租约、不计入失败重试次数，
+    `last_error` 注明「服务停止」）；应用启动时也立即回收上次进程遗留的 running 任务（不等待 10 分钟
+    租约过期），强杀/断电场景由启动回收兜底；
+  · 关闭链路：`uvicorn.run` 增加 `timeout_graceful_shutdown=10`；`deploy/docker-compose.yml` 与
+    `temp/container-test/docker-compose.yml` 增加 `stop_grace_period: 30s`，保证升级时任务状态正确持久化；
+  · 测试：后端新增「启动回收 running 任务」「停止时回队且不消耗重试次数」「GitHub 请求间隔限速」
+    用例，设置项测试同步更新（0.34.2：206 项后端测试、前端 type-check/build 通过）。
 
 - **0.34.1**（dev-dev）：**0.34.0 发布验证与批量重新获取正文实测**。
 

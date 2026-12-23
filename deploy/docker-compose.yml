@@ -59,6 +59,8 @@ services:
       - /tmp
     security_opt:
       - no-new-privileges:true
+    # 升级/停止时留出时间：uvicorn 等待在途请求 + 调度器把未完成任务回队。
+    stop_grace_period: 30s
     restart: unless-stopped
     # healthcheck 继承镜像内定义（GET http://127.0.0.1:8000/healthz），此处不重复。
     logging:

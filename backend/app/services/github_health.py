@@ -134,7 +134,12 @@ def test_connectivity(
     web_url = f"{config.github_web_base}/robots.txt"
     raw_url = f"{config.github_raw_base}/github/gitignore/HEAD/README.md"
     checks: list[dict[str, Any]] = []
-    client = github.build_http_client(runtime, proxy=proxy, timeout=timeout)
+    client = github.build_http_client(
+        runtime,
+        proxy=proxy,
+        timeout=timeout,
+        interval=github.request_interval(values),
+    )
     try:
         api_check = _check_http(
             client,
@@ -184,6 +189,7 @@ def test_connectivity(
         TEST_REPO_NAME,
         proxy=proxy,
         timeout=timeout,
+        interval=github.request_interval(values),
     )
     git_ok = tags is not None
     checks.append(
