@@ -616,8 +616,24 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 |---|---|
 | GET `/api/runs?repo_id=&status=&trigger=&page=&page_size=` | 分页 `Run[]`，最新在前 |
 | GET `/api/runs/{id}` | 单条 `Run` |
+| GET `/api/runs/summary` | 运行与审核任务统计概览（`runs` + `audit_jobs`） |
 
 `status` ∈ `success|partial|error|unchanged`；`trigger` ∈ `schedule|manual|backfill`。
+
+`GET /api/runs/summary` 响应：
+
+```json
+{
+  "runs": {
+    "total": 120, "success": 98, "partial": 9, "error": 7, "unchanged": 6, "last_24h": 14
+  },
+  "audit_jobs": {
+    "total": 240, "queued": 2, "running": 1, "done": 225, "failed": 12, "failed_last_24h": 3
+  }
+}
+```
+
+`runs` 统计全部抓取/回填运行记录（`last_24h` 按 `started_at` 近 24 小时）；`audit_jobs` 仅统计审核任务（kind=`audit_release`），`failed_last_24h` 按 `updated_at` 近 24 小时。
 
 ### 审核任务记录（`GET /api/audit-jobs`）
 
@@ -626,6 +642,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | 方法 路径 | 说明 |
 |---|---|
 | GET `/api/audit-jobs?release_id=&repo_id=&status=&page=&page_size=` | 分页审核任务，按 `updated_at` 降序（最新更新在前） |
+| GET `/api/audit-jobs/{id}` | 单条审核任务详情，额外返回 `kind`、`priority` 与 `payload`；不存在或非审核任务返回 404 `NOT_FOUND` |
 
 `status` ∈ `queued|running|done|failed`。条目示例：
 
@@ -648,6 +665,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 ```
 
 版本详情页和 `/runs` 页面均展示审核任务记录；版本详情页会对进行中（`queued`/`running`）的任务给出提示。
+`/runs` 与 `/runs/jobs/{id}` 使用单条详情接口展示完整错误与任务载荷。
 
 ## 10. 全局状态
 

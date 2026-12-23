@@ -1,12 +1,20 @@
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { NAlert, NButton, NCard, NSelect, NSpin } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import RunTable from '../components/RunTable.vue'
 import AuditJobTable from '../components/AuditJobTable.vue'
 import { auditJobsApi, reposApi, runsApi } from '../api/endpoints'
-import type { AuditJob, RepoSummary, Run, RunStatus, RunTrigger } from '../api/types'
+import type {
+  AuditJob,
+  AuditJobStatus,
+  RepoSummary,
+  Run,
+  RunStatus,
+  RunsSummary,
+  RunTrigger,
+} from '../api/types'
 import { errorText } from '../utils/feedback'
 import { formatNumber } from '../utils/format'
 
@@ -31,7 +39,9 @@ const initialTrigger = queryText('trigger')
 const runs = ref<Run[]>([])
 const total = ref(0)
 const page = ref(queryNumber('page', 1))
-const pageSize = ref([10, 20, 50].includes(queryNumber('page_size', 20)) ? queryNumber('page_size', 20) : 20)
+const pageSize = ref(
+  [10, 20, 50, 100].includes(queryNumber('page_size', 20)) ? queryNumber('page_size', 20) : 20,
+)
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
@@ -39,9 +49,23 @@ const error = ref('')
 const auditJobs = ref<AuditJob[]>([])
 const auditJobsTotal = ref(0)
 const auditJobsPage = ref(queryNumber('audit_page', 1))
-const auditJobsPageSize = 10
+const auditJobsPageSize = ref(
+  [10, 20, 50, 100].includes(queryNumber('audit_page_size', 20))
+    ? queryNumber('audit_page_size', 20)
+    : 20,
+)
 const auditJobsLoading = ref(false)
 const auditJobsError = ref('')
+const initialJobStatus = queryText('job_status')
+const auditJobStatusFilter = ref<AuditJobStatus | ''>(
+  ['queued', 'running', 'done', 'failed'].includes(initialJobStatus)
+    ? (initialJobStatus as AuditJobStatus)
+    : '',
+)
+
+const summary = ref<RunsSummary | null>(null)
+const summaryLoading = ref(true)
+const summaryError = ref('')
 
 const repoFilter = ref(queryNumber('repo_id', 0))
 const statusFilter = ref<RunStatus | ''>(
@@ -64,6 +88,8 @@ function syncQuery(): void {
   if (page.value > 1) query.page = String(page.value)
   if (pageSize.value !== 20) query.page_size = String(pageSize.value)
   if (auditJobsPage.value > 1) query.audit_page = String(auditJobsPage.value)
+  if (auditJobStatusFilter.value) query.job_status = auditJobStatusFilter.value
+  if (auditJobsPageSize.value !== 20) query.audit_page_size = String(auditJobsPageSize.value)
   void router.replace({ name: 'runs', query })
 }
 
@@ -82,12 +108,137 @@ const triggerOptions = [
   { label: '回填（backfill）', value: 'backfill' },
 ]
 
+const auditJobStatusOptions = [
+  { label: '全部任务状态', value: '' },
+  { label: '等待中（queued）', value: 'queued' },
+  { label: '运行中（running）', value: 'running' },
+  { label: '已完成（done）', value: 'done' },
+  { label: '失败（failed）', value: 'failed' },
+]
+
+type RunTileStatus = RunStatus | ''
+
+const runStatTiles = computed<
+  { key: string; label: string; value: number | null; sub: string; tone: string; status: RunTileStatus; active: boolean }[]
+>(() => {
+  const counts = summary.value?.runs
+  const recent = counts
+    ? `无变化 ${formatNumber(counts.unchanged)} 次 · 近 24 小时 ${formatNumber(counts.last_24h)} 次`
+    : '无变化与近 24 小时运行统计'
+  return [
+    {
+      key: 'total',
+      label: '运行总数',
+      value: counts?.total ?? null,
+      sub: recent,
+      tone: '',
+      status: '',
+      active: statusFilter.value === '',
+    },
+    {
+      key: 'success',
+      label: '运行成功',
+      value: counts?.success ?? null,
+      sub: '抓取完成（success）',
+      tone: 'text-success',
+      status: 'success',
+      active: statusFilter.value === 'success',
+    },
+    {
+      key: 'partial',
+      label: '部分成功',
+      value: counts?.partial ?? null,
+      sub: '部分完成（partial）',
+      tone: 'text-warning',
+      status: 'partial',
+      active: statusFilter.value === 'partial',
+    },
+    {
+      key: 'error',
+      label: '运行失败',
+      value: counts?.error ?? null,
+      sub: '抓取失败（error）· 详情含完整错误',
+      tone: 'text-danger',
+      status: 'error',
+      active: statusFilter.value === 'error',
+    },
+  ]
+})
+
+const auditStatTiles = computed<
+  { key: AuditJobStatus; label: string; value: number | null; sub: string; tone: string; active: boolean }[]
+>(() => {
+  const counts = summary.value?.audit_jobs
+  const failedSub = counts
+    ? counts.failed_last_24h > 0
+      ? `近 24 小时 ${formatNumber(counts.failed_last_24h)} 次失败（failed）`
+      : '近 24 小时无失败（failed）'
+    : '近 24 小时失败统计'
+  return [
+    {
+      key: 'queued',
+      label: '等待中任务',
+      value: counts?.queued ?? null,
+      sub: '排队等待调度（queued）',
+      tone: 'text-warning',
+      active: auditJobStatusFilter.value === 'queued',
+    },
+    {
+      key: 'running',
+      label: '运行中任务',
+      value: counts?.running ?? null,
+      sub: '正在执行审核（running）',
+      tone: 'text-info',
+      active: auditJobStatusFilter.value === 'running',
+    },
+    {
+      key: 'done',
+      label: '已完成任务',
+      value: counts?.done ?? null,
+      sub: '历史完成审核（done）',
+      tone: '',
+      active: auditJobStatusFilter.value === 'done',
+    },
+    {
+      key: 'failed',
+      label: '失败任务',
+      value: counts?.failed ?? null,
+      sub: failedSub,
+      tone: 'text-danger',
+      active: auditJobStatusFilter.value === 'failed',
+    },
+  ]
+})
+
+function selectRunStatus(status: RunTileStatus): void {
+  statusFilter.value = status !== '' && statusFilter.value === status ? '' : status
+}
+
+function selectAuditStatus(status: AuditJobStatus): void {
+  auditJobStatusFilter.value = auditJobStatusFilter.value === status ? '' : status
+  void nextTick(() => {
+    document.getElementById('audit-jobs-card')?.scrollIntoView({ behavior: 'smooth', block: 'start' })
+  })
+}
+
 async function loadRepos(): Promise<void> {
   try {
     const response = await reposApi.list()
     repos.value = response.items
   } catch {
     repos.value = []
+  }
+}
+
+async function loadSummary(): Promise<void> {
+  summaryLoading.value = true
+  try {
+    summary.value = await runsApi.summary()
+    summaryError.value = ''
+  } catch (caught) {
+    summaryError.value = errorText(caught)
+  } finally {
+    summaryLoading.value = false
   }
 }
 
@@ -126,13 +277,14 @@ async function loadAuditJobs(silent = false): Promise<void> {
   try {
     const response = await auditJobsApi.list({
       page: auditJobsPage.value,
-      page_size: auditJobsPageSize,
+      page_size: auditJobsPageSize.value,
       repo_id: repoFilter.value > 0 ? repoFilter.value : undefined,
+      status: auditJobStatusFilter.value || undefined,
     })
     auditJobs.value = response.items
     auditJobsTotal.value = response.total
     if (response.items.length === 0 && auditJobsPage.value > 1 && response.total > 0) {
-      auditJobsPage.value = Math.max(1, Math.ceil(response.total / auditJobsPageSize))
+      auditJobsPage.value = Math.max(1, Math.ceil(response.total / auditJobsPageSize.value))
       await loadAuditJobs(true)
     }
     if (auditJobsPage.value !== requestedPage) syncQuery()
@@ -146,12 +298,20 @@ async function loadAuditJobs(silent = false): Promise<void> {
 }
 
 function refreshAll(): void {
+  void loadSummary()
   void load(true)
   void loadAuditJobs(true)
 }
 
 function handleAuditJobsPageChange(nextPage: number): void {
   auditJobsPage.value = nextPage
+  syncQuery()
+  void loadAuditJobs()
+}
+
+function handleAuditJobsPageSizeChange(nextSize: number): void {
+  auditJobsPageSize.value = nextSize
+  auditJobsPage.value = 1
   syncQuery()
   void loadAuditJobs()
 }
@@ -173,6 +333,7 @@ function resetFilters(): void {
   repoFilter.value = 0
   statusFilter.value = ''
   triggerFilter.value = ''
+  auditJobStatusFilter.value = ''
 }
 
 watch([repoFilter, statusFilter, triggerFilter], () => {
@@ -181,7 +342,7 @@ watch([repoFilter, statusFilter, triggerFilter], () => {
   void load()
 })
 
-watch(repoFilter, () => {
+watch([repoFilter, auditJobStatusFilter], () => {
   auditJobsPage.value = 1
   syncQuery()
   void loadAuditJobs()
@@ -189,6 +350,7 @@ watch(repoFilter, () => {
 
 onMounted(() => {
   void loadRepos()
+  void loadSummary()
   void load()
   void loadAuditJobs()
 })
@@ -198,12 +360,62 @@ onMounted(() => {
   <div class="page">
     <PageHeader
       title="运行记录"
-      description="每次抓取/回填尝试的运行记录，以及审核任务（排队/运行/完成/失败、尝试次数与最近错误）的记录。"
+      description="顶部统计当前运行与审核任务情况；下方可筛选、分页查看完整运行记录与审核任务记录，点击「查看/详情」进入独立详情页查看完整错误、meta 与任务载荷。"
     >
       <template #actions>
-        <n-button :loading="refreshing || auditJobsLoading" @click="refreshAll">刷新</n-button>
+        <n-button :loading="refreshing || auditJobsLoading || summaryLoading" @click="refreshAll">刷新</n-button>
       </template>
     </PageHeader>
+
+    <n-alert v-if="summaryError" type="warning" :bordered="false" class="mb-12">
+      加载运行统计失败：{{ summaryError }}
+      <div class="alert-actions">
+        <n-button size="small" @click="loadSummary()">重试</n-button>
+      </div>
+    </n-alert>
+
+    <div v-if="summary || summaryLoading" class="runs-summary">
+      <div class="runs-summary-group">
+        <div class="runs-summary-heading">抓取运行</div>
+        <div class="stat-grid stat-grid--4 runs-stat-grid">
+          <button
+            v-for="tile in runStatTiles"
+            :key="tile.key"
+            type="button"
+            class="stat-card stat-card--link stat-card--button"
+            :class="{ 'stat-card--active': tile.active }"
+            :aria-pressed="tile.active"
+            @click="selectRunStatus(tile.status)"
+          >
+            <span class="stat-label">{{ tile.label }}</span>
+            <span class="stat-value" :class="tile.tone">
+              {{ tile.value === null ? '—' : formatNumber(tile.value) }}
+            </span>
+            <span class="stat-sub">{{ tile.sub }}</span>
+          </button>
+        </div>
+      </div>
+      <div class="runs-summary-group">
+        <div class="runs-summary-heading">审核任务</div>
+        <div class="stat-grid stat-grid--4 runs-stat-grid">
+          <button
+            v-for="tile in auditStatTiles"
+            :key="tile.key"
+            type="button"
+            class="stat-card stat-card--link stat-card--button"
+            :class="{ 'stat-card--active': tile.active }"
+            :aria-pressed="tile.active"
+            @click="selectAuditStatus(tile.key)"
+          >
+            <span class="stat-label">{{ tile.label }}</span>
+            <span class="stat-value" :class="tile.tone">
+              {{ tile.value === null ? '—' : formatNumber(tile.value) }}
+            </span>
+            <span class="stat-sub">{{ tile.sub }}</span>
+          </button>
+        </div>
+      </div>
+    </div>
 
     <div class="filter-bar filter-bar--card">
       <n-select v-model:value="repoFilter" :options="repoOptions" class="filter-select" />
@@ -232,7 +444,7 @@ onMounted(() => {
       <p class="list-summary muted">共 {{ formatNumber(total) }} 条运行记录（最新在前）</p>
 
       <div class="table-card">
-        <RunTable :runs="runs" :show-repo="true" expandable empty-text="暂无运行记录" />
+        <RunTable :runs="runs" :show-repo="true" link-details empty-text="暂无运行记录" />
       </div>
 
       <div v-if="total > 0" class="pagination-bar">
@@ -240,7 +452,7 @@ onMounted(() => {
           :page="page"
           :page-size="pageSize"
           :item-count="total"
-          :page-sizes="[10, 20, 50]"
+          :page-sizes="[10, 20, 50, 100]"
           show-size-picker
           @update:page="handlePageChange"
           @update:page-size="handlePageSizeChange"
@@ -248,13 +460,21 @@ onMounted(() => {
       </div>
     </template>
 
-    <n-card size="small" :bordered="true" class="mt-16">
+    <n-card id="audit-jobs-card" size="small" :bordered="true" class="mt-16">
       <template #header>
         <span>审核任务记录</span>
         <span class="muted small">（共 {{ formatNumber(auditJobsTotal) }} 条，最新更新在前）</span>
       </template>
       <template #header-extra>
-        <span class="muted small">仅随仓库筛选变化</span>
+        <div class="audit-jobs-toolbar">
+          <span class="muted small">任务状态</span>
+          <n-select
+            v-model:value="auditJobStatusFilter"
+            :options="auditJobStatusOptions"
+            size="small"
+            class="audit-status-select"
+          />
+        </div>
       </template>
       <n-alert v-if="auditJobsError" type="warning" :bordered="false" class="mb-12">
         加载审核任务记录失败：{{ auditJobsError }}
@@ -271,7 +491,10 @@ onMounted(() => {
           :page="auditJobsPage"
           :page-size="auditJobsPageSize"
           :item-count="auditJobsTotal"
+          :page-sizes="[10, 20, 50, 100]"
+          show-size-picker
           @update:page="handleAuditJobsPageChange"
+          @update:page-size="handleAuditJobsPageSizeChange"
         />
       </div>
     </n-card>

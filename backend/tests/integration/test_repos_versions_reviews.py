@@ -1368,6 +1368,27 @@ def test_audit_jobs_list_shows_task_status_and_error(client, settings) -> None:
     assert item["attempts"] == 2
     assert item["last_error"] == "LLM 输出校验失败：JSON 解析失败"
     assert item["updated_at"] is not None
+    # 单条详情包含完整字段与 payload，供运行记录详情路由展示
+    detail_resp = client.get(f"/api/audit-jobs/{job_id}", headers=headers)
+    assert detail_resp.status_code == 200, detail_resp.text
+    detail = detail_resp.json()
+    assert detail["id"] == job_id
+    assert detail["kind"] == "audit_release"
+    assert detail["release_id"] == release_id
+    assert detail["version"] == "v1.0.0"
+    assert detail["repo_id"] == rid
+    assert detail["repo_name"] == repo["name"]
+    assert detail["trigger"] == "auto_retry"
+    assert detail["status"] == "running"
+    assert detail["attempts"] == 2
+    assert detail["last_error"] == "LLM 输出校验失败：JSON 解析失败"
+    assert detail["payload"] == {"release_id": release_id, "trigger": "auto_retry"}
+    assert detail["priority"] == 0
+    assert detail["available_at"] and detail["created_at"] and detail["updated_at"]
+    assert detail["leased_until"] is not None
+    missing_detail = client.get("/api/audit-jobs/999999", headers=headers)
+    assert missing_detail.status_code == 404
+    assert missing_detail.json()["error"]["code"] == "NOT_FOUND"
     # 仓库筛选与状态筛选
     by_repo = client.get("/api/audit-jobs", params={"repo_id": rid}, headers=headers).json()
     assert by_repo["total"] == 1 and by_repo["items"][0]["id"] == job_id

@@ -41,6 +41,7 @@ function triggerLabel(trigger: string | null): string {
           <th>状态</th>
           <th class="num">尝试次数</th>
           <th>最近错误</th>
+          <th>详情</th>
         </tr>
       </thead>
       <tbody>
@@ -48,7 +49,10 @@ function triggerLabel(trigger: string | null): string {
           <td>
             <div>{{ formatDateTime(job.updated_at) }}</div>
             <div class="muted small">
-              #{{ job.id }} · 创建 {{ formatDateTime(job.created_at) }}
+              <router-link class="link" :to="{ name: 'audit-job-detail', params: { id: job.id } }">
+                #{{ job.id }}
+              </router-link>
+              · 创建 {{ formatDateTime(job.created_at) }}
               <template v-if="job.leased_until"> · 租约至 {{ formatDateTime(job.leased_until) }}</template>
             </div>
           </td>
@@ -88,6 +92,11 @@ function triggerLabel(trigger: string | null): string {
               {{ truncate(job.last_error, 48) }}
             </span>
             <span v-else class="muted">—</span>
+          </td>
+          <td class="nowrap">
+            <router-link class="link" :to="{ name: 'audit-job-detail', params: { id: job.id } }">
+              查看
+            </router-link>
           </td>
         </tr>
       </tbody>
