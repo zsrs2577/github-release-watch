@@ -12,6 +12,11 @@ from ..schemas.requests import BulkReviewRequest
 from ..schemas.serializers import review_item
 from ..services import audit as audit_service
 from ..services import fetcher, jobs, review
+from ..services.audit_failure import (
+    FAILURE_MISSING_BODY,
+    FAILURE_OTHER,
+    FAILURE_UPSTREAM,
+)
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -29,7 +34,60 @@ router = APIRouter(
     dependencies=[Depends(require_session), Depends(require_csrf)],
 )
 
-_STATUS_VALUES = {"pending", "draft", "failed", "approved", "rejected", "all"}
+_STATUS_VALUES = {
+    "pending",
+    "draft",
+    "failed",
+    "failed_missing_body",
+    "failed_upstream",
+    "failed_other",
+    "approved",
+    "rejected",
+    "all",
+}
+
+_FAILURE_STATUS_MAP = {
+    "failed_missing_body": FAILURE_MISSING_BODY,
+    "failed_upstream": FAILURE_UPSTREAM,
+    "failed_other": FAILURE_OTHER,
+}
+
+_MISSING_BODY_PREFIXES = ("正文为空", "正文缺失")
+_UPSTREAM_PREFIXES = (
+    "LLM 请求失败",
+    "LLM 请求超时",
+    "LLM 网络错误",
+    "LLM 上游错误",
+    "LLM 响应格式异常",
+    "LLM 响应内容为空",
+    "LLM 输出校验失败",
+    "LLM 未配置",
+    "最近 24 小时 LLM token 预算已用尽",
+    "LLM 每日 token 预算已用尽",
+    "LLM 配置",
+)
+
+
+def _failure_conditions(category: str) -> list:
+    """把失败分类翻译成 SQL 条件，与 services.audit_failure 的判定保持一致。"""
+
+    from sqlalchemy import or_
+
+    text = func.coalesce(Audit.error, "")
+    blank_body = or_(
+        Release.raw_body.is_(None),
+        func.length(func.trim(Release.raw_body, " \t\r\n")) == 0,
+    )
+    missing_body = or_(
+        *[text.startswith(prefix) for prefix in _MISSING_BODY_PREFIXES],
+        blank_body,
+    )
+    upstream = or_(*[text.startswith(prefix) for prefix in _UPSTREAM_PREFIXES])
+    if category == FAILURE_MISSING_BODY:
+        return [Audit.status == "failed", missing_body]
+    if category == FAILURE_UPSTREAM:
+        return [Audit.status == "failed", ~missing_body, upstream]
+    return [Audit.status == "failed", ~missing_body, ~upstream]
 
 
 def _latest_audit_jobs(db: Session, release_ids: list[int]) -> dict[int, Job]:
@@ -70,10 +128,15 @@ def list_reviews(
     db: Session = Depends(get_db),
 ) -> dict:
     if status not in _STATUS_VALUES:
-        raise validation_error("status 只能是 pending|draft|failed|approved|rejected|all")
+        raise validation_error(
+            "status 只能是 pending|draft|failed|failed_missing_body|failed_upstream|failed_other"
+            "|approved|rejected|all"
+        )
     conditions = []
     if status == "pending":
         conditions.append(Audit.status.in_(("draft", "failed")))
+    elif status in _FAILURE_STATUS_MAP:
+        conditions.extend(_failure_conditions(_FAILURE_STATUS_MAP[status]))
     elif status != "all":
         conditions.append(Audit.status == status)
     if repo_id is not None:

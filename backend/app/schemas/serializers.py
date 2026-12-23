@@ -14,6 +14,7 @@ from ..core.timeutil import to_iso
 from ..db.models import Audit, AuditLog, Job, Release, Repo, Run, SessionRecord
 from ..services import about as about_service
 from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
+from ..services.audit_failure import classify_audit_failure
 
 _DEFAULT_RISK = {"breaking": False, "security": False, "major": False}
 
@@ -319,7 +320,10 @@ def audit_summary(audit: Audit | None) -> dict[str, Any] | None:
     }
 
 
-def audit_detail(audit: Audit | None) -> dict[str, Any] | None:
+def audit_detail(
+    audit: Audit | None,
+    release: Release | None = None,
+) -> dict[str, Any] | None:
     if audit is None:
         return None
     return {
@@ -337,6 +341,7 @@ def audit_detail(audit: Audit | None) -> dict[str, Any] | None:
         "tokens_out": int(audit.tokens_out or 0),
         "cost_usd": float(audit.cost_usd or 0.0),
         "error": audit.error,
+        "failure_category": _audit_failure_category(audit, release),
         "review_note": audit.review_note,
         "reviewed_at": to_iso(audit.reviewed_at),
         "created_at": to_iso(audit.created_at),
@@ -384,7 +389,7 @@ def release_detail(release: Release, repo: Repo, audit: Audit | None, db: Sessio
         "raw_hash": release.raw_hash,
         "fetched_at": to_iso(release.fetched_at),
         "packages": _display_packages(_json_list(release.packages_json), _active_package_targets(db)),
-        "audit": audit_detail(audit),
+        "audit": audit_detail(audit, release),
     }
 
 
@@ -399,6 +404,16 @@ def _review_audit_job(job: Job | None) -> dict[str, Any] | None:
         "updated_at": to_iso(job.updated_at),
         "leased_until": to_iso(job.leased_until),
     }
+
+
+def _audit_failure_category(audit: Audit | None, release: Release | None = None) -> str | None:
+    if audit is None:
+        return None
+    return classify_audit_failure(
+        audit.error,
+        raw_body=getattr(release, "raw_body", None),
+        status=audit.status,
+    )
 
 
 def review_item(
@@ -422,6 +437,7 @@ def review_item(
             "risk_flags": _risk_flags(audit),
             "model": audit.model,
             "updated_at": to_iso(audit.updated_at),
+            "failure_category": _audit_failure_category(audit, release),
         },
         "draft_md": audit.draft_md,
         "final_md": audit.final_md,

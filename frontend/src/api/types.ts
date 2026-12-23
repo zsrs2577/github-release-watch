@@ -4,7 +4,17 @@ export type PasswordSource = 'env_plain' | 'env_hash' | 'stored'
 export type Confidence = 'high' | 'medium' | 'low'
 export type AuditStatus = 'draft' | 'approved' | 'rejected' | 'failed'
 export type VersionFilterStatus = 'all' | 'no_audit' | 'draft' | 'approved' | 'rejected' | 'failed'
-export type ReviewFilterStatus = 'pending' | 'draft' | 'failed' | 'approved' | 'rejected' | 'all'
+export type AuditFailureCategory = 'missing_body' | 'upstream' | 'other'
+export type ReviewFilterStatus =
+  | 'pending'
+  | 'draft'
+  | 'failed'
+  | 'failed_missing_body'
+  | 'failed_upstream'
+  | 'failed_other'
+  | 'approved'
+  | 'rejected'
+  | 'all'
 export type RunStatus = 'success' | 'partial' | 'error' | 'unchanged'
 export type RunTrigger = 'schedule' | 'manual' | 'backfill'
 
@@ -478,6 +488,7 @@ export interface AuditDetail {
   tokens_out: number | null
   cost_usd: number | null
   error: string | null
+  failure_category?: AuditFailureCategory | null
   review_note: string | null
   reviewed_at: string | null
   created_at: string | null
@@ -554,6 +565,7 @@ export interface ReviewAudit {
   risk_flags: RiskFlags | null
   model: string | null
   updated_at: string | null
+  failure_category?: AuditFailureCategory | null
 }
 
 export interface ReviewAuditJob {

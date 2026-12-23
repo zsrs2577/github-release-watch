@@ -557,3 +557,25 @@ def test_body_has_substantive_changes() -> None:
     assert body_has_substantive_changes(body) is True
     assert body_has_substantive_changes("Full Changelog: https://github.com/acme/app/commits/v1.0.0") is False
     assert body_has_substantive_changes("- 安装：下载并运行安装包。 @a\n- 感谢所有贡献者。 @b") is False
+
+
+def test_classify_audit_failure() -> None:
+    from app.services.audit_failure import (
+        FAILURE_MISSING_BODY,
+        FAILURE_OTHER,
+        FAILURE_UPSTREAM,
+        classify_audit_failure,
+    )
+
+    assert classify_audit_failure("正文为空：自动重新获取 2 次后仍无正文", raw_body="x") == FAILURE_MISSING_BODY
+    assert classify_audit_failure(None, raw_body="  \n ") == FAILURE_MISSING_BODY
+    assert classify_audit_failure("LLM 上游错误 HTTP 502", raw_body="body") == FAILURE_UPSTREAM
+    assert classify_audit_failure("LLM 请求超时: read timeout", raw_body="body") == FAILURE_UPSTREAM
+    assert classify_audit_failure("LLM 未配置完整（需要 base_url、model 与 api_key）", raw_body="body") == FAILURE_UPSTREAM
+    assert classify_audit_failure("LLM 输出校验失败：模型输出 JSON 解析失败", raw_body="body") == FAILURE_UPSTREAM
+    assert classify_audit_failure("历史遗留的人工标记", raw_body="body") == FAILURE_OTHER
+    assert classify_audit_failure(None, raw_body="body") == FAILURE_OTHER
+    # 非失败状态不分类
+    assert classify_audit_failure("LLM 上游错误", raw_body="body", status="draft") is None
+    # 空正文优先归入正文缺失，即使错误是请求失败
+    assert classify_audit_failure("LLM 请求超时", raw_body="") == FAILURE_MISSING_BODY

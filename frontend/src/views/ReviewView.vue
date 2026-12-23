@@ -11,6 +11,7 @@ import {
   NPagination,
   NSelect,
   NSpin,
+  NTag,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import AuditStatusTag from '../components/AuditStatusTag.vue'
@@ -26,7 +27,13 @@ import type {
 } from '../api/types'
 import { confirmAction, errorText, notifyError, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatDateTime, markdownToPlainText } from '../utils/format'
-import { auditJobStatusLabels, bulkErrorLabel, reviewFilterOptions } from '../utils/labels'
+import {
+  auditFailureCategoryLabel,
+  auditFailureCategoryTagType,
+  auditJobStatusLabels,
+  bulkErrorLabel,
+  reviewFilterOptions,
+} from '../utils/labels'
 import { resolveCheckboxSelection } from '../utils/selection'
 
 const route = useRoute()
@@ -591,6 +598,14 @@ onMounted(() => {
                 </router-link>
                 <span class="muted">· {{ item.repo_name }}</span>
                 <audit-status-tag :status="item.audit?.status ?? null" />
+                <n-tag
+                  v-if="item.audit?.failure_category"
+                  size="small"
+                  :type="auditFailureCategoryTagType(item.audit.failure_category)"
+                  :bordered="false"
+                >
+                  {{ auditFailureCategoryLabel(item.audit.failure_category) }}
+                </n-tag>
                 <confidence-tag v-if="item.audit?.confidence" :confidence="item.audit.confidence" />
                 <risk-tags :flags="item.audit?.risk_flags" :high-risk="item.audit?.high_risk" />
               </div>
@@ -632,7 +647,12 @@ onMounted(() => {
               :bordered="false"
               class="review-error"
             >
-              <div v-if="item.error">审核失败原因：{{ item.error }}</div>
+              <div v-if="item.error">
+                <template v-if="item.audit?.failure_category">
+                  [{{ auditFailureCategoryLabel(item.audit.failure_category) }}]
+                </template>
+                审核失败原因：{{ item.error }}
+              </div>
               <div v-if="extraJobError(item)">
                 <template v-if="item.audit_job">
                   最近审核任务 #{{ item.audit_job.id }}（{{

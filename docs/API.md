@@ -496,7 +496,15 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 
 ### 复核队列（`GET /api/reviews`）
 
-查询参数：`page`、`page_size`、`status`（`pending`（默认，= draft + failed）| `draft` | `failed` | `approved` | `rejected` | `all`）、`repo_id`、`q`。
+查询参数：`page`、`page_size`、`status`（`pending`（默认，= draft + failed）| `draft` | `failed` | `failed_missing_body` | `failed_upstream` | `failed_other` | `approved` | `rejected` | `all`）、`repo_id`、`q`。
+
+失败分类（`status` 取值与 `audit.failure_category` 字段一致）：
+
+- `failed_missing_body`：未获取正文。原文为空（或错误以「正文为空：」开头），含自动重新获取次数耗尽后的转人工记录；空正文优先归入此类，即使错误文本是请求失败。
+- `failed_upstream`：LLM 请求/配置异常。`LLM 请求失败/超时/网络错误/上游错误/响应格式异常/响应内容为空/输出校验失败`、`LLM 未配置`、`LLM 配置`非法、token 预算耗尽。
+- `failed_other`：其余审核失败（非空正文且不属于上述两类）。
+
+`status=failed` 仍返回全部失败记录（三类之和），分类筛选只影响返回子集。
 
 ```json
 {
@@ -511,7 +519,8 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
       "audit": {
         "id": 3, "status": "draft", "confidence": "high", "high_risk": false,
         "risk_flags": {"breaking": false, "security": false, "major": false},
-        "model": "deepseek-chat", "updated_at": "2026-12-17T01:01:00Z"
+        "model": "deepseek-chat", "updated_at": "2026-12-17T01:01:00Z",
+        "failure_category": null
       },
       "draft_md": "...", "final_md": null, "review_note": null,
       "error": null,
@@ -526,7 +535,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-排序：`audit.updated_at DESC`。`error` 为审核记录自身的失败原因（最终失败时写入）；`audit_job` 为该版本最新一条审核任务（`audit_release`）的摘要，没有任务时为 `null`。审核任务处于排队/运行/重试中时，前端待审卡片会直接用 `audit_job.last_error` 展示最近一次失败原因，无需进入版本详情查看「审核任务记录」。
+排序：`audit.updated_at DESC`。`error` 为审核记录自身的失败原因（最终失败时写入）；`audit.failure_category` 为失败分类（`missing_body`|`upstream`|`other`，非失败状态为 `null`），版本详情接口 `/api/versions/{id}` 的 `audit.failure_category` 同名字段一致；`audit_job` 为该版本最新一条审核任务（`audit_release`）的摘要，没有任务时为 `null`。审核任务处于排队/运行/重试中时，前端待审卡片会直接用 `audit_job.last_error` 展示最近一次失败原因，无需进入版本详情查看「审核任务记录」。
 
 ### 批量操作（`POST /api/reviews/bulk`）
 
