@@ -295,7 +295,14 @@ function goVersion(releaseId: number): void {
 async function runBulk(action: BulkAction, note?: string): Promise<boolean> {
   if (batchRunning.value || selectedIds.value.length === 0) return false
   const ids = [...selectedIds.value]
-  const actionLabel = action === 'approve' ? '批量通过' : action === 'reject' ? '批量驳回' : '批量重审'
+  const actionLabel =
+    action === 'approve'
+      ? '批量通过'
+      : action === 'reject'
+        ? '批量驳回'
+        : action === 'reaudit'
+          ? '批量重审'
+          : '批量重新获取正文'
   batchRunning.value = action
   batchFailures.value = null
   try {
@@ -353,6 +360,20 @@ async function askBulkReaudit(): Promise<void> {
   })
   if (!confirmed) return
   await runBulk('reaudit')
+}
+
+async function askBulkRefetch(): Promise<void> {
+  if (selectedIds.value.length === 0 || batchRunning.value) return
+  const count = selectedIds.value.length
+  const confirmed = await confirmAction({
+    title: '批量重新获取正文',
+    content: `将重新抓取已选 ${count} 个版本所在仓库的版本信息，重置这些版本的自动重试计数并补全缺失正文。该操作需要 TOTP 二次验证，是否继续？`,
+    positiveText: '批量重新获取',
+    negativeText: '取消',
+    type: 'warning',
+  })
+  if (!confirmed) return
+  await runBulk('refetch')
 }
 
 function openRejectModal(): void {
@@ -472,6 +493,16 @@ onMounted(() => {
           @click="askBulkReaudit"
         >
           批量重审
+        </n-button>
+        <n-button
+          size="small"
+          type="primary"
+          secondary
+          :disabled="selectedIds.length === 0 || batchRunning !== null"
+          :loading="batchRunning === 'refetch'"
+          @click="askBulkRefetch"
+        >
+          批量重新获取正文
         </n-button>
         <n-button v-if="selectedIds.length > 0" size="small" quaternary @click="clearSelection">
           取消选择

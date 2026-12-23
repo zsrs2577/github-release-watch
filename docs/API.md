@@ -482,7 +482,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | POST `/api/versions/{id}/reaudit` | 重新审核（入队） | 会话 + CSRF |
 | POST `/api/versions/{id}/refetch` | 重新获取正文：重置该版本自动重试计数并加入仓库回填任务 | 会话 + CSRF + elevate |
 | GET `/api/reviews` | 复核队列 | 会话 |
-| POST `/api/reviews/bulk` | 批量通过/驳回/重审 | 会话 + CSRF + elevate |
+| POST `/api/reviews/bulk` | 批量通过/驳回/重审/重新获取正文 | 会话 + CSRF + elevate |
 
 - PATCH/approve/reject 要求 audit 已存在，否则 `409 AUDIT_NOT_FOUND`；返回更新后的 `ReleaseDetail`。
 - 单条 approve/reject/编辑/重审不要求 elevate；批量操作需要。
@@ -529,7 +529,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 {"version_ids": [10, 11], "action": "approve", "note": "可选"}
 ```
 
-`action` ∈ `approve|reject|reaudit`。响应：
+`action` ∈ `approve|reject|reaudit|refetch`。响应：
 
 ```json
 {
@@ -541,7 +541,8 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 ```
 
 - 批量 approve **跳过** `high_risk=true` 的条目（`error: "HIGH_RISK_MANUAL"`）；单条可通过。
-- 批量 reject/reaudit 逐条处理；不存在的 id 返回 `ok:false, error:"NOT_FOUND"`。
+- 批量 reject/reaudit/refetch 逐条处理；不存在的 id 返回 `ok:false, error:"NOT_FOUND"`。
+- 批量 `refetch`：逐条重置对应版本的自动重试计数并入队所属仓库的回填任务（`fetch_repo`，`trigger=backfill`）；同仓库多个版本复用同一个回填任务，结果额外返回 `job_id/enqueued/repo_id/reset_attempts`；每条同时写入 `version.refetch` 审计，`reviews.bulk` 审计的 `detail.repos` 记录涉及的仓库。
 - 单条失败不阻塞其他条目；操作写审计日志。
 
 ## 7. 报告与 changelog

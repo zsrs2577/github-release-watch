@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.33.1**（dev-dev 分支，0.33.x 开发线）
+当前版本：**0.33.2**（dev-dev 分支，0.33.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -33,7 +33,7 @@
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
 > 风险标记、置信度只衡量审核忠实度；0.24.2 发布说明为空壳时改用 commit 描述补充审核；0.25.2 安装包
-> 挑选与仓库简介；`dev-dev` 从 `0.33.2` 继续本地步进（不推送）。
+> 挑选与仓库简介；`dev-dev` 从 `0.33.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -114,6 +114,13 @@
 ## 版本变更记录
 
 ### 0.33.x（当前开发线）
+
+- **0.33.2**（dev-dev）：**待审队列批量重新获取正文**。
+
+  · `POST /api/reviews/bulk` 新增 `action=refetch`（elevate）：逐条重置所选版本的自动重试计数并入队所属仓库的回填任务（`fetch_repo`，`trigger=backfill`）；同仓库多个版本复用同一个任务，结果额外返回 `job_id/enqueued/repo_id/reset_attempts`；每条写 `version.refetch` 审计，`reviews.bulk` 审计的 `detail.repos` 记录涉及仓库；
+  · 待审队列批量栏新增「批量重新获取正文」按钮（需先选择条目，二次确认后提交，自动走 TOTP 提权）；
+  · 新增集成测试 `test_reviews_bulk_refetch_resets_attempts_and_enqueues_backfill`；Playwright 实测 4 条失败审核全选批量重新获取成功、attempts 归零、单回填任务入队；
+  · 后端 203 测试、前端 type-check/build 通过；版本 0.33.2。
 
 - **0.33.1**（dev-dev）：**0.33.0 发布验证与待审队列多选实测**。
 

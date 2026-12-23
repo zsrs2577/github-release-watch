@@ -105,7 +105,7 @@ class BulkReviewRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     version_ids: list[int] = Field(min_length=1, max_length=500)
-    action: Literal["approve", "reject", "reaudit"]
+    action: Literal["approve", "reject", "reaudit", "refetch"]
     note: str | None = Field(default=None, max_length=4000)
 
 
