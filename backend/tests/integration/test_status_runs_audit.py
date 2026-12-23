@@ -75,8 +75,12 @@ def test_status_aggregates(client, settings) -> None:
         "active_fetch",
         "active_llm",
         "queue",
+        "llm_quiet_hours",
         "last_error",
     }
+    assert scheduler["llm_quiet_hours"]["enabled"] is False
+    assert scheduler["llm_quiet_hours"]["blocked"] is False
+    assert scheduler["llm_quiet_hours"]["timezone"] == "Asia/Shanghai"
     assert scheduler["enabled"] is True
     assert scheduler["running"] is False
     assert scheduler["poll_seconds"] == 5

@@ -14,7 +14,16 @@ from sqlalchemy.orm import Session
 from ..core.logging import get_logger
 from ..core.timeutil import to_iso, utcnow
 from ..db.models import Job, Repo
-from . import about as about_service, fetcher, github, jobs, llm, review, settings as settings_service
+from . import (
+    about as about_service,
+    fetcher,
+    github,
+    jobs,
+    llm,
+    quiet_hours,
+    review,
+    settings as settings_service,
+)
 
 logger = get_logger("scheduler")
 
@@ -34,6 +43,14 @@ RETRYABLE_ERRORS = (
 
 def _error_text(exc: BaseException, limit: int = 500) -> str:
     return github.sanitize_message(str(exc) or exc.__class__.__name__, limit=limit)
+
+
+LLM_JOB_KINDS = (
+    jobs.JOB_AUDIT,
+    jobs.JOB_PACKAGES,
+    jobs.JOB_ABOUT,
+    jobs.JOB_ABOUT_REFRESH,
+)
 
 
 class Scheduler:
@@ -283,7 +300,23 @@ class Scheduler:
         if expired:
             db.flush()
 
+    @staticmethod
+    def _llm_quiet_block(values: dict[str, Any], now: Any) -> tuple[bool, Any]:
+        """当前是否处于「禁止审核时段」；返回 (是否阻断, 时段结束 UTC 时间)。"""
+
+        if not bool(values.get("llm_quiet_hours_enabled")):
+            return False, None
+        hours = values.get("llm_quiet_hours") or quiet_hours.default_value()
+        tz_name = str(values.get("timezone") or "Asia/Shanghai")
+        return quiet_hours.is_blocked_now(hours, tz_name=tz_name, now=now)
+
     def _claim_jobs(self, db: Session, values: dict[str, Any], now: Any) -> list[tuple[str, int]]:
+        quiet_blocked, quiet_until = self._llm_quiet_block(values, now)
+        if quiet_blocked:
+            logger.info(
+                "当前处于禁止审核时段（至 %s UTC），暂停领取 LLM 任务",
+                to_iso(quiet_until),
+            )
         fetch_limit = int(values.get("fetch_concurrency", 2))
         llm_limit = int(values.get("llm_concurrency", 3))
         lease_seconds = int(values.get("job_lease_seconds", 600))
@@ -295,6 +328,10 @@ class Scheduler:
             (jobs.JOB_PACKAGES, llm_limit),
             (jobs.JOB_ABOUT, llm_limit),
         ):
+            if quiet_blocked and kind in LLM_JOB_KINDS:
+                # 禁止审核时段：LLM 任务保持 queued，窗口结束后再领取；
+                # 抓取等不消耗 LLM 的任务不受影响。
+                continue
             running = jobs.count_jobs(db, kind=kind, status="running")
             available = max(0, limit - running)
             if available <= 0:
@@ -426,6 +463,7 @@ class Scheduler:
                 + jobs.count_jobs(db, kind=jobs.JOB_ABOUT, status="queued"),
                 "failed_last_24h": jobs.count_failed_since(db, now - timedelta(hours=24)),
             },
+            "llm_quiet_hours": quiet_hours.status_payload(values, now=now),
             "last_error": self.last_error,
         }
 

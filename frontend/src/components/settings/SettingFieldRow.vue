@@ -35,6 +35,7 @@ function formatDefault(value: SettingsFormValue | undefined, def: SettingFieldDe
   if (typeof value === 'number') return String(value)
   if (value === '') return '（空）'
   if (Array.isArray(value)) return `${value.length} 个目标`
+  if (typeof value === 'object') return '按星期配置'
   const option = def.options?.find((item) => item.value === value)
   return option?.label ?? value
 }

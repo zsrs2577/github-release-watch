@@ -89,6 +89,18 @@
     "llm_retries": 3,
     "llm_auto_audit": true,
     "llm_daily_token_budget": 0,
+    "llm_quiet_hours_enabled": false,
+    "llm_quiet_hours": {
+      "days": {
+        "0": {"enabled": true, "windows": [{"start": "00:00:00", "end": "08:00:00"}]},
+        "1": {"enabled": false, "windows": []},
+        "2": {"enabled": false, "windows": []},
+        "3": {"enabled": false, "windows": []},
+        "4": {"enabled": false, "windows": []},
+        "5": {"enabled": false, "windows": []},
+        "6": {"enabled": false, "windows": []}
+      }
+    },
     "llm_price_input_per_million": 0,
     "llm_price_output_per_million": 0,
     "llm_proxy": "",

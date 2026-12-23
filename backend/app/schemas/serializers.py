@@ -12,7 +12,10 @@ from sqlalchemy.orm import Session
 
 from ..core.timeutil import to_iso
 from ..db.models import Audit, AuditLog, Job, Release, Repo, Run, SessionRecord
+from datetime import timezone
+
 from ..services import about as about_service
+from ..services import quiet_hours
 from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
 from ..services.audit_failure import classify_audit_failure
 
@@ -465,11 +468,38 @@ def github_oauth_meta(db: Session, runtime: Any, callback: str) -> dict[str, Any
     return status
 
 
+def _timezone_meta(values: dict[str, Any], runtime: Any) -> dict[str, Any]:
+    """站点时区与容器时区信息，供设置页明确展示。"""
+
+    from ..core.timeutil import get_zone, utcnow
+
+    name = str(values.get("timezone") or "Asia/Shanghai")
+    container = str(getattr(runtime.config, "timezone", "") or "")
+    try:
+        zone = get_zone(name)
+        local = utcnow().replace(tzinfo=timezone.utc).astimezone(zone)
+        offset = local.utcoffset()
+        offset_text = "UTC" if not offset else f"UTC{'+' if offset.total_seconds() >= 0 else '-'}{abs(int(offset.total_seconds())) // 3600:02d}:{abs(int(offset.total_seconds())) % 3600 // 60:02d}"
+        current = local.isoformat(timespec="seconds")
+    except ValueError:
+        offset_text = "未知"
+        current = None
+    return {
+        "name": name,
+        "container": container,
+        "same_as_container": bool(container and container == name),
+        "utc_offset": offset_text,
+        "local_time": current,
+    }
+
+
 def settings_response(db: Session, runtime: Any, request: Any) -> dict[str, Any]:
     values = settings_service.get_effective_values(db)
     callback = github_oauth.callback_url(db, request)
     meta: dict[str, Any] = {
         "version": runtime.version,
+        "timezone": _timezone_meta(values, runtime),
+        "quiet_hours": quiet_hours.status_payload(values),
     }
     meta.update(auth.password_meta(db, runtime))
     meta.update(

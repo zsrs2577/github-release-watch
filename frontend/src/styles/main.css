@@ -2489,3 +2489,160 @@ button {
 .records-tabs .n-tabs-nav {
   margin-bottom: 12px;
 }
+
+/* ────
+ * 禁止审核时段编辑器
+ * ────- */
+
+.quiet-hours {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.quiet-hours-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+}
+
+.quiet-hours-switch {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.quiet-hours-switch p {
+  margin: 2px 0 0;
+  max-width: 760px;
+}
+
+.quiet-hours-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.quiet-hours-tz {
+  margin: 0;
+}
+
+.quiet-hours-alert {
+  font-size: 13px;
+}
+
+.quiet-hours-days {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 10px;
+  transition: opacity 0.15s ease;
+}
+
+.quiet-hours-days--disabled {
+  opacity: 0.72;
+}
+
+.quiet-day {
+  border: 1px solid var(--grw-border, rgba(128, 128, 128, 0.24));
+  border-radius: 8px;
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  background: var(--grw-surface, transparent);
+}
+
+.quiet-day-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.quiet-day-title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  min-width: 0;
+}
+
+.quiet-day-empty {
+  padding: 4px 0;
+}
+
+.quiet-window {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.quiet-window-input {
+  flex: 1 1 92px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.quiet-window-sep {
+  color: var(--grw-text-3, #888);
+}
+
+.quiet-sync {
+  border-top: 1px dashed var(--grw-border, rgba(128, 128, 128, 0.24));
+  padding-top: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.quiet-sync-title {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quiet-sync-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.quiet-sync-source {
+  width: 120px;
+  flex: 0 0 auto;
+}
+
+.quiet-sync-targets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+.quiet-sync-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.quiet-sync-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+@media (max-width: 720px) {
+  .quiet-hours-days {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .quiet-sync-actions {
+    align-items: flex-start;
+    flex-direction: column;
+  }
+}

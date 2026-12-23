@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import math
 from typing import Any
@@ -24,7 +25,7 @@ from ..core.settings_specs import (
 )
 from ..core.timeutil import utcnow, validate_timezone
 from ..db.models import Setting
-from . import secrets as secrets_service
+from . import quiet_hours, secrets as secrets_service
 
 logger = get_logger("settings")
 
@@ -131,6 +132,8 @@ def parse_value(
         if not isinstance(raw, bool):
             raise ValueError(f"{spec.key} 必须是布尔值")
         return raw
+    if spec.kind == "quiet_hours":
+        return quiet_hours.normalize(raw)
     if spec.kind == "json":
         if not isinstance(raw, list):
             raise ValueError(f"{spec.key} 必须是列表")
@@ -203,7 +206,7 @@ def parse_env_seed(spec: SettingSpec, raw: str, *, allow_private_llm: bool = Fal
         return parse_value(spec, int(text), allow_private_llm=allow_private_llm)
     if spec.kind == "float":
         return parse_value(spec, float(text), allow_private_llm=allow_private_llm)
-    if spec.kind == "json":
+    if spec.kind in {"json", "quiet_hours"}:
         try:
             parsed = json.loads(text)
         except ValueError as exc:
@@ -279,7 +282,7 @@ def get_effective_values(db: Session) -> dict[str, Any]:
         if spec.secret:
             continue
         value = stored.get(key)
-        values[key] = spec.default if value is None else value
+        values[key] = copy.deepcopy(spec.default) if value is None else value
     return values
 
 
@@ -290,7 +293,11 @@ def get_meta_values(db: Session) -> dict[str, Any]:
 
 
 def default_values() -> dict[str, Any]:
-    return {key: DEFAULT_VALUES[key] for key in SETTING_KEYS if not SETTING_SPECS[key].secret}
+    return {
+        key: copy.deepcopy(DEFAULT_VALUES[key])
+        for key in SETTING_KEYS
+        if not SETTING_SPECS[key].secret
+    }
 
 
 def secrets_status(db: Session) -> dict[str, bool]:

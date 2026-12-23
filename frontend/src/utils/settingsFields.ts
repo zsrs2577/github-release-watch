@@ -1,7 +1,20 @@
-import type { PackageTarget } from '../api/types'
+import type { PackageTarget, QuietHoursValue } from '../api/types'
 
-export type FieldControl = 'number' | 'switch' | 'select' | 'text' | 'textarea' | 'targets'
-export type SettingsFormValue = string | number | boolean | PackageTarget[] | null
+export type FieldControl =
+  | 'number'
+  | 'switch'
+  | 'select'
+  | 'text'
+  | 'textarea'
+  | 'targets'
+  | 'quiet_hours'
+export type SettingsFormValue =
+  | string
+  | number
+  | boolean
+  | PackageTarget[]
+  | QuietHoursValue
+  | null
 
 export interface SettingFieldDef {
   key: string
@@ -336,6 +349,20 @@ export const settingGroups: SettingGroupDef[] = [
         placeholder: 'http://192.168.4.5:7897',
         description: 'LLM 请求使用的代理；留空表示不使用代理。',
       },
+      {
+        key: 'llm_quiet_hours_enabled',
+        label: '启用禁止审核时段',
+        control: 'switch',
+        description:
+          '一键开关。关闭后下列时间段仍会完整保留，换模型或重新配置 LLM 都不会影响已保存的时间段。',
+      },
+      {
+        key: 'llm_quiet_hours',
+        label: '禁止审核时段（按星期）',
+        control: 'quiet_hours',
+        description:
+          '这是不允许审核的时间段，不是允许审核的时段；支持一周七天分别配置多个时段，不支持跨天，最晚到 24:00:00。',
+      },
     ],
   },
   {
@@ -498,6 +525,45 @@ export function validateFieldValue(def: SettingFieldDef, value: SettingsFormValu
     if (typeof value !== 'string' || !value) return `请选择「${def.label}」`
     if (def.options && !def.options.some((option) => option.value === value)) {
       return `「${def.label}」取值无效`
+    }
+    return null
+  }
+  if (def.control === 'quiet_hours') {
+    if (!value || typeof value !== 'object' || Array.isArray(value) || !('days' in value)) {
+      return `「${def.label}」必须是按星期配置的对象`
+    }
+    const dayKeys = ['0', '1', '2', '3', '4', '5', '6']
+    const toSeconds = (text: unknown): number | null => {
+      const match = /^(\d{1,2}):(\d{2})(?::(\d{2}))?$/.exec(String(text ?? '').trim())
+      if (!match) return null
+      const hour = Number(match[1])
+      const minute = Number(match[2])
+      const second = Number(match[3] ?? 0)
+      if (hour === 24 && minute === 0 && second === 0) return 24 * 3600
+      if (hour > 23 || minute > 59 || second > 59) return null
+      return hour * 3600 + minute * 60 + second
+    }
+    const labels = ['周一', '周二', '周三', '周四', '周五', '周六', '周日']
+    for (const [index, key] of dayKeys.entries()) {
+      const day = (value as QuietHoursValue).days?.[key]
+      if (!day) return `「${def.label}」缺少${labels[index]}配置`
+      if (!Array.isArray(day.windows)) return `${labels[index]}的时段必须是列表`
+      if (day.windows.length > 12) return `${labels[index]}最多配置 12 个时段`
+      const spans: { start: number; end: number }[] = []
+      for (const [windowIndex, window] of day.windows.entries()) {
+        const start = toSeconds(window?.start)
+        const end = toSeconds(window?.end)
+        if (start === null) return `${labels[index]}第 ${windowIndex + 1} 个时段开始时间格式无效`
+        if (end === null) return `${labels[index]}第 ${windowIndex + 1} 个时段结束时间格式无效`
+        if (start >= end) {
+          return `${labels[index]}第 ${windowIndex + 1} 个时段必须开始早于结束（不支持跨天）`
+        }
+        spans.push({ start, end })
+      }
+      spans.sort((left, right) => left.start - right.start)
+      for (let i = 1; i < spans.length; i += 1) {
+        if (spans[i - 1].end > spans[i].start) return `${labels[index]}的时段存在重叠`
+      }
     }
     return null
   }

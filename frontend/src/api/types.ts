@@ -170,6 +170,8 @@ export interface SettingsValues {
   trust_proxy_headers: boolean
   cookie_secure: CookieSecure
   timezone: string
+  llm_quiet_hours_enabled: boolean
+  llm_quiet_hours: QuietHoursValue
 }
 
 export interface PackageTarget {
@@ -204,6 +206,39 @@ export interface SettingsMeta {
   github_oauth: GitHubOAuthStatus
   data_dir: string
   listening: { host: string; port: number }
+  timezone: TimezoneMeta
+  quiet_hours: QuietHoursStatus
+}
+
+export interface QuietHoursWindow {
+  start: string
+  end: string
+}
+
+export interface QuietHoursDay {
+  enabled: boolean
+  windows: QuietHoursWindow[]
+}
+
+export interface QuietHoursValue {
+  days: Record<string, QuietHoursDay>
+}
+
+export interface QuietHoursStatus {
+  enabled: boolean
+  blocked: boolean
+  blocked_until: string | null
+  timezone: string
+  local_time: string
+  weekday: string
+}
+
+export interface TimezoneMeta {
+  name: string
+  container: string
+  same_as_container: boolean
+  utc_offset: string
+  local_time: string | null
 }
 
 export interface SettingsResponse {
@@ -216,7 +251,10 @@ export interface SettingsResponse {
 }
 
 /** PUT /api/settings 请求体：任意子集；密钥键用 null 表示清除。 */
-export type SettingsUpdatePayload = Record<string, string | number | boolean | PackageTarget[] | null>
+export type SettingsUpdatePayload = Record<
+  string,
+  string | number | boolean | PackageTarget[] | QuietHoursValue | null
+>
 
 export interface LlmTestRequest {
   base_url?: string
