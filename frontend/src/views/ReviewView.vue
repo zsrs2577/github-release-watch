@@ -591,8 +591,12 @@ onMounted(() => {
                 </router-link>
                 <span class="muted">· {{ item.repo_name }}</span>
                 <audit-status-tag :status="item.audit?.status ?? null" />
+                <confidence-tag v-if="item.audit?.confidence" :confidence="item.audit.confidence" />
+                <risk-tags :flags="item.audit?.risk_flags" :high-risk="item.audit?.high_risk" />
+              </div>
+              <div class="review-card-side">
                 <n-button
-                  size="tiny"
+                  size="small"
                   type="success"
                   secondary
                   class="review-quick-approve"
@@ -603,10 +607,6 @@ onMounted(() => {
                 >
                   快速通过
                 </n-button>
-                <confidence-tag v-if="item.audit?.confidence" :confidence="item.audit.confidence" />
-                <risk-tags :flags="item.audit?.risk_flags" :high-risk="item.audit?.high_risk" />
-              </div>
-              <div class="review-card-side">
                 <n-button size="small" type="primary" secondary @click="goVersion(item.release_id)">审阅</n-button>
               </div>
             </div>
