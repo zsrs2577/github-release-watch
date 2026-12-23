@@ -521,6 +521,15 @@ export interface ReviewAudit {
   updated_at: string | null
 }
 
+export interface ReviewAuditJob {
+  id: number
+  status: AuditJobStatus
+  attempts: number
+  last_error: string | null
+  updated_at: string | null
+  leased_until: string | null
+}
+
 export interface ReviewItem {
   release_id: number
   version: string
@@ -533,6 +542,7 @@ export interface ReviewItem {
   final_md: string | null
   review_note: string | null
   error: string | null
+  audit_job: ReviewAuditJob | null
 }
 
 export type ReviewListQuery = PageQuery & {

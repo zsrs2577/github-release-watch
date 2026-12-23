@@ -26,7 +26,7 @@ import type {
 } from '../api/types'
 import { confirmAction, errorText, notifyError, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatDateTime, markdownToPlainText } from '../utils/format'
-import { bulkErrorLabel, reviewFilterOptions } from '../utils/labels'
+import { auditJobStatusLabels, bulkErrorLabel, reviewFilterOptions } from '../utils/labels'
 import { resolveCheckboxSelection } from '../utils/selection'
 
 const route = useRoute()
@@ -119,8 +119,27 @@ function syncQuery(): void {
 
 function summaryOf(item: ReviewItem): string {
   const source = item.final_md || item.draft_md
-  if (!source) return item.error ? '（无草稿内容，请查看失败原因）' : '（暂无草稿或定稿内容）'
+  if (!source) return item.error || extraJobError(item) ? '（无草稿内容，请查看失败原因）' : '（暂无草稿或定稿内容）'
   return markdownToPlainText(source, 280) || '（内容为空）'
+}
+
+/** 待审/失败版本的最近审核任务错误（重试中也会保留上一次失败原因）。 */
+function latestJobError(item: ReviewItem): string {
+  const job = item.audit_job
+  if (!job || !job.last_error) return ''
+  const status = item.audit?.status
+  if (status !== 'draft' && status !== 'failed') return ''
+  return job.last_error
+}
+
+function extraJobError(item: ReviewItem): string {
+  const jobError = latestJobError(item)
+  if (!jobError) return ''
+  const auditError = item.error
+  if (auditError && (auditError === jobError || auditError.includes(jobError) || jobError.includes(auditError))) {
+    return ''
+  }
+  return jobError
 }
 
 async function loadRepos(): Promise<void> {
@@ -607,8 +626,21 @@ onMounted(() => {
               </a>
             </div>
 
-            <n-alert v-if="item.error" type="error" :bordered="false" class="review-error">
-              审核失败原因：{{ item.error }}
+            <n-alert
+              v-if="item.error || extraJobError(item)"
+              type="error"
+              :bordered="false"
+              class="review-error"
+            >
+              <div v-if="item.error">审核失败原因：{{ item.error }}</div>
+              <div v-if="extraJobError(item)">
+                <template v-if="item.audit_job">
+                  最近审核任务 #{{ item.audit_job.id }}（{{
+                    auditJobStatusLabels[item.audit_job.status] ?? item.audit_job.status
+                  }}，第 {{ item.audit_job.attempts }} 次尝试）：
+                </template>
+                {{ extraJobError(item) }}
+              </div>
             </n-alert>
             <p v-if="item.review_note" class="review-note">审核备注：{{ item.review_note }}</p>
             <p class="review-summary">{{ summaryOf(item) }}</p>
