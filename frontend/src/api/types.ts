@@ -25,6 +25,12 @@ export interface AuditJob {
   created_at: string
   updated_at: string
 }
+
+export interface AuditJobDetail extends AuditJob {
+  kind: string
+  priority: number
+  payload: Record<string, unknown>
+}
 export type RepoChannel = 'stable' | 'any'
 export type SourceStrategy = 'auto' | 'releases' | 'tags' | 'changelog'
 export type ProxyMode = 'inherit' | 'proxy' | 'direct'
@@ -644,6 +650,29 @@ export type RunListQuery = PageQuery & {
   repo_id?: number
   status?: RunStatus
   trigger?: RunTrigger
+}
+
+export interface RunSummary {
+  total: number
+  success: number
+  partial: number
+  error: number
+  unchanged: number
+  last_24h: number
+}
+
+export interface AuditJobSummary {
+  total: number
+  queued: number
+  running: number
+  done: number
+  failed: number
+  failed_last_24h: number
+}
+
+export interface RunsSummary {
+  runs: RunSummary
+  audit_jobs: AuditJobSummary
 }
 
 export type AuditJobListQuery = PageQuery & {

@@ -164,7 +164,7 @@ npm run type-check
 npm run build
 ```
 
-后端测试使用临时数据目录与 mock 上游，不应访问 GitHub/LLM 外网，也不应写入 `data/`。关键覆盖点：认证/TOTP/限速/CSRF/elevate、密码自动生成/重置、设置与敏感键、OAuth state/回调、调度租约/优雅停止回队/启动回收、GitHub 请求限速、抓取回退、LLM 校验/重试/缓存/预算、复核/批量/高风险、报告/FTS/旧数据导入、静态 SPA、错误格式。
+后端测试使用临时数据目录与 mock 上游，不应访问 GitHub/LLM 外网，也不应写入 `data/`。关键覆盖点：认证/TOTP/限速/CSRF/elevate、密码自动生成/重置、设置与敏感键、OAuth state/回调、调度租约/优雅停止回队/启动回收、GitHub 请求限速、抓取回退、运行与审核任务统计/详情、LLM 校验/重试/缓存/预算、复核/批量/高风险、报告/FTS/旧数据导入、静态 SPA、错误格式。
 
 本地端到端（不构建镜像）：
 

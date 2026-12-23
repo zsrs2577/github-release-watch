@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+from datetime import timedelta
+
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.errors import AppError
-from ..db.models import Repo, Run
+from ..core.timeutil import utcnow
+from ..db.models import Job, Repo, Run
 from ..schemas.serializers import run_serializer
+from ..services import jobs
 from .deps import get_db, require_csrf, require_session
 
 router = APIRouter(
@@ -58,6 +62,63 @@ def list_runs(
         "total": total,
         "page": page,
         "page_size": page_size,
+    }
+
+
+@router.get("/summary")
+def runs_summary(db: Session = Depends(get_db)) -> dict:
+    """运行记录与审核任务的状态统计，供运行记录页顶部统计块使用。"""
+
+    since = utcnow() - timedelta(hours=24)
+    run_counts = {
+        str(status): int(count)
+        for status, count in db.execute(
+            select(Run.status, func.count()).group_by(Run.status)
+        ).all()
+    }
+    runs_last_24h = int(
+        db.execute(
+            select(func.count()).select_from(Run).where(Run.started_at >= since)
+        ).scalar()
+        or 0
+    )
+    audit_counts = {
+        str(status): int(count)
+        for status, count in db.execute(
+            select(Job.status, func.count())
+            .where(Job.kind == jobs.JOB_AUDIT)
+            .group_by(Job.status)
+        ).all()
+    }
+    audit_failed_last_24h = int(
+        db.execute(
+            select(func.count())
+            .select_from(Job)
+            .where(
+                Job.kind == jobs.JOB_AUDIT,
+                Job.status == "failed",
+                Job.updated_at >= since,
+            )
+        ).scalar()
+        or 0
+    )
+    return {
+        "runs": {
+            "total": sum(run_counts.values()),
+            "success": run_counts.get("success", 0),
+            "partial": run_counts.get("partial", 0),
+            "error": run_counts.get("error", 0),
+            "unchanged": run_counts.get("unchanged", 0),
+            "last_24h": runs_last_24h,
+        },
+        "audit_jobs": {
+            "total": sum(audit_counts.values()),
+            "queued": audit_counts.get("queued", 0),
+            "running": audit_counts.get("running", 0),
+            "done": audit_counts.get("done", 0),
+            "failed": audit_counts.get("failed", 0),
+            "failed_last_24h": audit_failed_last_24h,
+        },
     }
 
 

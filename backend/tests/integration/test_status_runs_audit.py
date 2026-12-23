@@ -6,7 +6,7 @@ import json
 from datetime import timedelta
 
 from app.core.timeutil import to_iso, utcnow
-from app.db.models import AuditLog, Repo, Run
+from app.db.models import AuditLog, Job, Repo, Run
 from app.services import secrets as secrets_service
 from app.version import get_version
 from conftest import auth_headers, create_repo, login, seed_release
@@ -178,6 +178,78 @@ def test_runs_filters_detail_and_pagination(client, settings) -> None:
     missing = client.get("/api/runs/9999")
     assert missing.status_code == 404
     assert missing.json()["error"]["code"] == "NOT_FOUND"
+
+
+def test_runs_summary_counts_runs_and_audit_jobs(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, name="Summary", url="https://github.com/acme/summary")
+    rid = repo["id"]
+    _add_run(client, rid, status="success")
+    _add_run(client, rid, status="success")
+    _add_run(client, rid, status="partial", deferred_count=1)
+    _add_run(client, rid, status="error", error="boom")
+    _add_run(client, rid, status="unchanged", started_delta_minutes=60 * 30)
+    runtime = client.app.state.runtime
+    now = utcnow()
+    with runtime.session() as db:
+        for status, updated_at in (
+            ("queued", now),
+            ("running", now),
+            ("done", now),
+            ("failed", now),
+            ("failed", now - timedelta(hours=30)),
+        ):
+            db.add(
+                Job(
+                    kind="audit_release",
+                    payload_json=json.dumps({"release_id": 1, "trigger": "auto"}),
+                    status=status,
+                    priority=0,
+                    dedupe_key=None,
+                    attempts=1,
+                    available_at=now,
+                    leased_until=None,
+                    last_error="boom" if status == "failed" else None,
+                    created_at=updated_at,
+                    updated_at=updated_at,
+                )
+            )
+        # 非审核任务不应计入审核任务统计
+        db.add(
+            Job(
+                kind="fetch_repo",
+                payload_json=json.dumps({"repo_id": rid}),
+                status="queued",
+                priority=0,
+                dedupe_key=None,
+                attempts=0,
+                available_at=now,
+                leased_until=None,
+                last_error=None,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.flush()
+    response = client.get("/api/runs/summary", headers=headers)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert body["runs"] == {
+        "total": 5,
+        "success": 2,
+        "partial": 1,
+        "error": 1,
+        "unchanged": 1,
+        "last_24h": 4,
+    }
+    assert body["audit_jobs"] == {
+        "total": 5,
+        "queued": 1,
+        "running": 1,
+        "done": 1,
+        "failed": 2,
+        "failed_last_24h": 1,
+    }
 
 
 def test_audit_log_filters_pagination_and_detail(client, settings) -> None:

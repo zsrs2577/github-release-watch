@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from ..core.errors import validation_error
+from ..core.errors import AppError, validation_error
 from ..core.timeutil import to_iso
 from ..db.models import Job, Release, Repo
 from ..services import jobs
@@ -19,6 +19,40 @@ router = APIRouter(
 )
 
 _AUDIT_JOB_STATUSES = {"queued", "running", "done", "failed"}
+
+
+def _audit_job_item(
+    job: Job,
+    payload: dict,
+    release: Release | None,
+    repo: Repo | None,
+    *,
+    detail: bool = False,
+) -> dict:
+    item = {
+        "id": job.id,
+        "release_id": release.id if release is not None else payload.get("release_id"),
+        "version": release.version if release is not None else None,
+        "repo_id": repo.id if repo is not None else None,
+        "repo_name": repo.name if repo is not None else None,
+        "trigger": payload.get("trigger"),
+        "status": job.status,
+        "attempts": int(job.attempts or 0),
+        "last_error": job.last_error,
+        "available_at": to_iso(job.available_at),
+        "leased_until": to_iso(job.leased_until),
+        "created_at": to_iso(job.created_at),
+        "updated_at": to_iso(job.updated_at),
+    }
+    if detail:
+        item.update(
+            {
+                "kind": job.kind,
+                "priority": int(job.priority or 0),
+                "payload": payload,
+            }
+        )
+    return item
 
 
 @router.get("")
@@ -94,21 +128,20 @@ def list_audit_jobs(
         payload = payloads[job.id]
         release = releases.get(payload.get("release_id"))
         repo = repos.get(release.repo_id) if release is not None else None
-        items.append(
-            {
-                "id": job.id,
-                "release_id": release.id if release is not None else payload.get("release_id"),
-                "version": release.version if release is not None else None,
-                "repo_id": repo.id if repo is not None else None,
-                "repo_name": repo.name if repo is not None else None,
-                "trigger": payload.get("trigger"),
-                "status": job.status,
-                "attempts": int(job.attempts or 0),
-                "last_error": job.last_error,
-                "available_at": to_iso(job.available_at),
-                "leased_until": to_iso(job.leased_until),
-                "created_at": to_iso(job.created_at),
-                "updated_at": to_iso(job.updated_at),
-            }
-        )
+        items.append(_audit_job_item(job, payload, release, repo))
     return {"items": items, "total": total, "page": page, "page_size": page_size}
+
+
+@router.get("/{job_id}")
+def get_audit_job(job_id: int, db: Session = Depends(get_db)) -> dict:
+    job = db.get(Job, job_id)
+    if job is None or job.kind != jobs.JOB_AUDIT:
+        raise AppError(404, "NOT_FOUND", "审核任务不存在")
+    payload = jobs.get_job_payload(job)
+    release = (
+        db.get(Release, int(payload["release_id"]))
+        if payload.get("release_id") is not None
+        else None
+    )
+    repo = db.get(Repo, release.repo_id) if release is not None else None
+    return _audit_job_item(job, payload, release, repo, detail=True)

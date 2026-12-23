@@ -2,6 +2,7 @@ import { apiRequest, downloadFile, fetchHealthz } from './client'
 import type {
   ApprovePayload,
   AuditJob,
+  AuditJobDetail,
   AuditJobListQuery,
   AuditLogItem,
   AuditLogQuery,
@@ -35,6 +36,7 @@ import type {
   RotatePasswordResponse,
   Run,
   RunListQuery,
+  RunsSummary,
   SearchItem,
   SearchQuery,
   SessionInfo,
@@ -203,12 +205,16 @@ export const runsApi = {
   list: (query: RunListQuery) =>
     apiRequest<Paginated<Run>>('/api/runs', { query: { ...query } }),
 
+  summary: () => apiRequest<RunsSummary>('/api/runs/summary'),
+
   get: (id: number) => apiRequest<Run>(`/api/runs/${id}`),
 }
 
 export const auditJobsApi = {
   list: (query: AuditJobListQuery) =>
     apiRequest<Paginated<AuditJob>>('/api/audit-jobs', { query: { ...query } }),
+
+  get: (id: number) => apiRequest<AuditJobDetail>(`/api/audit-jobs/${id}`),
 }
 
 export const statusApi = {

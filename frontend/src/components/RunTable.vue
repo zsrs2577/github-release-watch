@@ -13,11 +13,13 @@ const props = withDefaults(
     runs: Run[]
     showRepo?: boolean
     expandable?: boolean
+    linkDetails?: boolean
     emptyText?: string
   }>(),
   {
     showRepo: true,
     expandable: false,
+    linkDetails: false,
     emptyText: '暂无运行记录',
   },
 )
@@ -29,7 +31,8 @@ const detail = ref<Run | null>(null)
 const detailCache = new Map<number, Run>()
 let requestToken = 0
 
-const columnCount = computed(() => 9 + (props.showRepo ? 1 : 0) + (props.expandable ? 1 : 0))
+const hasDetailColumn = computed(() => props.expandable || props.linkDetails)
+const columnCount = computed(() => 9 + (props.showRepo ? 1 : 0) + (hasDetailColumn.value ? 1 : 0))
 
 function triggerLabel(trigger: Run['trigger']): string {
   return triggerLabels[trigger] ?? trigger
@@ -79,7 +82,7 @@ function hasMeta(run: Run): boolean {
     <table class="data-table run-table">
       <thead>
         <tr>
-          <th v-if="props.expandable" class="col-expand"></th>
+          <th v-if="hasDetailColumn" class="col-expand">{{ props.linkDetails ? '详情' : '' }}</th>
           <th>开始时间</th>
           <th>耗时</th>
           <th v-if="props.showRepo">仓库</th>
@@ -95,8 +98,15 @@ function hasMeta(run: Run): boolean {
       <tbody>
         <template v-for="run in props.runs" :key="run.id">
           <tr>
-            <td v-if="props.expandable" class="col-expand">
-              <n-button text size="tiny" type="primary" @click="toggle(run.id)">
+            <td v-if="hasDetailColumn" class="col-expand">
+              <router-link
+                v-if="props.linkDetails"
+                class="link"
+                :to="{ name: 'run-detail', params: { id: run.id } }"
+              >
+                查看
+              </router-link>
+              <n-button v-else text size="tiny" type="primary" @click="toggle(run.id)">
                 {{ expandedId === run.id ? '收起' : '详情' }}
               </n-button>
             </td>
@@ -126,7 +136,7 @@ function hasMeta(run: Run): boolean {
               <span v-else class="muted">—</span>
             </td>
           </tr>
-          <tr v-if="props.expandable && expandedId === run.id" class="expand-row">
+          <tr v-if="props.expandable && !props.linkDetails && expandedId === run.id" class="expand-row">
             <td :colspan="columnCount">
               <div class="run-detail">
                 <div v-if="detailLoading" class="run-detail-loading">
