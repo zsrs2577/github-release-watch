@@ -75,10 +75,16 @@ const routes: RouteRecordRaw[] = [
         meta: { title: '运行记录' },
       },
       {
+        path: 'runs/records',
+        name: 'run-records',
+        component: () => import('../views/RunRecordsView.vue'),
+        meta: { title: '全部记录', activeMenu: '/runs' },
+      },
+      {
         path: 'runs/jobs/:id(\\d+)',
-        name: 'audit-job-detail',
+        name: 'job-detail',
         component: () => import('../views/AuditJobDetailView.vue'),
-        meta: { title: '审核任务详情', activeMenu: '/runs' },
+        meta: { title: '任务详情', activeMenu: '/runs' },
       },
       {
         path: 'runs/:id(\\d+)',

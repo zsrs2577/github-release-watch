@@ -616,7 +616,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 |---|---|
 | GET `/api/runs?repo_id=&status=&trigger=&page=&page_size=` | 分页 `Run[]`，最新在前 |
 | GET `/api/runs/{id}` | 单条 `Run` |
-| GET `/api/runs/summary` | 运行与审核任务统计概览（`runs` + `audit_jobs`） |
+| GET `/api/runs/summary` | 运行、审核任务与全部任务统计概览（`runs` + `audit_jobs` + `jobs`） |
 
 `status` ∈ `success|partial|error|unchanged`；`trigger` ∈ `schedule|manual|backfill`。
 
@@ -629,11 +629,18 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   },
   "audit_jobs": {
     "total": 240, "queued": 2, "running": 1, "done": 225, "failed": 12, "failed_last_24h": 3
+  },
+  "jobs": {
+    "total": 860, "queued": 1, "running": 1, "done": 840, "failed": 18, "failed_last_24h": 5,
+    "by_kind": {
+      "fetch_repo": 380, "audit_release": 240, "release_packages": 120,
+      "repo_about": 80, "repo_about_refresh": 40
+    }
   }
 }
 ```
 
-`runs` 统计全部抓取/回填运行记录（`last_24h` 按 `started_at` 近 24 小时）；`audit_jobs` 仅统计审核任务（kind=`audit_release`），`failed_last_24h` 按 `updated_at` 近 24 小时。
+`runs` 统计全部抓取/回填运行记录（`last_24h` 按 `started_at` 近 24 小时）；`audit_jobs` 仅统计审核任务（kind=`audit_release`）；`jobs` 统计全部后台任务（抓取、审核、安装包、简介翻译/刷新），`failed_last_24h` 按 `updated_at` 近 24 小时，`by_kind` 为各任务类型总数。
 
 ### 审核任务记录（`GET /api/audit-jobs`）
 
@@ -665,7 +672,21 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 ```
 
 版本详情页和 `/runs` 页面均展示审核任务记录；版本详情页会对进行中（`queued`/`running`）的任务给出提示。
-`/runs` 与 `/runs/jobs/{id}` 使用单条详情接口展示完整错误与任务载荷。
+`/runs/jobs/{id}` 使用 `GET /api/jobs/{id}` 展示完整错误与任务载荷。
+
+### 全部后台任务记录（`GET /api/jobs`）
+
+覆盖全部任务类型（不限于审核任务），供 `/runs/records`「全部记录」页使用：
+
+| 方法 路径 | 说明 |
+|---|---|
+| GET `/api/jobs?kind=&status=&repo_id=&page=&page_size=` | 分页全部任务，按 `updated_at` 降序；`page_size` 最大 100 |
+| GET `/api/jobs/{id}` | 单个任务完整详情（含 `payload`）；不存在返回 404 `NOT_FOUND` |
+
+- `kind` ∈ `fetch_repo|audit_release|release_packages|repo_about|repo_about_refresh`；`status` ∈ `queued|running|done|failed`；`kind`/`status` 非法返回 422。
+- `repo_id` 按任务载荷解析后的仓库筛选（抓取、简介任务按载荷 `repo_id`；审核/安装包任务按关联 release 所属仓库）。
+- 列表项字段：`id`、`kind`、`repo_id`、`repo_name`、`release_id`、`version`、`trigger`、`status`、`attempts`、`priority`、`last_error`、`available_at`、`leased_until`、`created_at`、`updated_at`；详情额外返回 `payload`。
+- `trigger` 表示触发方式：抓取/简介任务为 `schedule|manual|backfill`，审核/安装包任务为 `auto|backfill|reaudit|auto_retry`。
 
 ## 10. 全局状态
 

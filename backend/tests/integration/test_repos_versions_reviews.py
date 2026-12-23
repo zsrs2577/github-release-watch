@@ -1398,3 +1398,58 @@ def test_audit_jobs_list_shows_task_status_and_error(client, settings) -> None:
     assert done["total"] == 0
     invalid = client.get("/api/audit-jobs", params={"status": "bad"}, headers=headers)
     assert invalid.status_code in (400, 422)
+
+def test_jobs_list_all_kinds_filters_and_detail(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, name="JobRepo", url="https://github.com/acme/jobrepo")
+    rid = repo["id"]
+    release_id = seed_release(client, rid, "v2.0.0", audit_status="draft")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        fetch_job, _ = jobs_service.enqueue_fetch(db, rid, "manual")
+        audit_job, _ = jobs_service.enqueue_audit(db, release_id, "auto")
+        pkg_job, _ = jobs_service.enqueue_packages(db, release_id, "auto")
+        about_job, _ = jobs_service.enqueue_about(db, rid, "auto")
+        db.flush()
+        ids = {
+            "fetch": fetch_job.id,
+            "audit": audit_job.id,
+            "packages": pkg_job.id,
+            "about": about_job.id,
+        }
+    listing = client.get("/api/jobs", params={"page_size": 100}, headers=headers)
+    assert listing.status_code == 200, listing.text
+    body = listing.json()
+    assert body["total"] == 4
+    assert {item["kind"] for item in body["items"]} == {
+        "fetch_repo",
+        "audit_release",
+        "release_packages",
+        "repo_about",
+    }
+    audits = client.get(
+        "/api/jobs", params={"kind": "audit_release", "status": "queued"}, headers=headers
+    ).json()
+    assert audits["total"] == 1 and audits["items"][0]["id"] == ids["audit"]
+    by_repo = client.get("/api/jobs", params={"repo_id": rid}, headers=headers).json()
+    assert by_repo["total"] == 4
+    assert client.get("/api/jobs", params={"kind": "bad"}, headers=headers).status_code == 422
+    assert client.get("/api/jobs", params={"status": "bad"}, headers=headers).status_code == 422
+
+    fetch_detail = client.get(f"/api/jobs/{ids['fetch']}", headers=headers)
+    assert fetch_detail.status_code == 200, fetch_detail.text
+    detail = fetch_detail.json()
+    assert detail["kind"] == "fetch_repo"
+    assert detail["repo_id"] == rid and detail["repo_name"] == repo["name"]
+    assert detail["release_id"] is None and detail["version"] is None
+    assert detail["trigger"] == "manual"
+    assert detail["payload"]["repo_id"] == rid
+    assert detail["priority"] == 10
+
+    pkg_detail = client.get(f"/api/jobs/{ids['packages']}", headers=headers).json()
+    assert pkg_detail["kind"] == "release_packages"
+    assert pkg_detail["release_id"] == release_id
+    assert pkg_detail["version"] == "v2.0.0"
+    assert pkg_detail["repo_name"] == repo["name"]
+    assert pkg_detail["payload"] == {"release_id": release_id, "trigger": "auto"}
+    assert client.get("/api/jobs/999999", headers=headers).status_code == 404

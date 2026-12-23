@@ -10,6 +10,7 @@ from . import (
     auth,
     github,
     icons,
+    jobs,
     repo_groups,
     reports,
     repos,
@@ -37,6 +38,7 @@ def build_api_router() -> APIRouter:
     router.include_router(reports.router)
     router.include_router(search.router)
     router.include_router(runs.router)
+    router.include_router(jobs.router)
     router.include_router(audit_jobs.router)
     router.include_router(status.router)
     router.include_router(audit.router)

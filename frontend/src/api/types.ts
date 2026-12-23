@@ -31,6 +31,35 @@ export interface AuditJobDetail extends AuditJob {
   priority: number
   payload: Record<string, unknown>
 }
+
+export type JobKind =
+  | 'fetch_repo'
+  | 'audit_release'
+  | 'release_packages'
+  | 'repo_about'
+  | 'repo_about_refresh'
+
+export interface JobItem {
+  id: number
+  kind: JobKind | string
+  repo_id: number | null
+  repo_name: string | null
+  release_id: number | null
+  version: string | null
+  trigger: string | null
+  status: AuditJobStatus
+  attempts: number
+  priority: number
+  last_error: string | null
+  available_at: string | null
+  leased_until: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface JobDetail extends JobItem {
+  payload: Record<string, unknown>
+}
 export type RepoChannel = 'stable' | 'any'
 export type SourceStrategy = 'auto' | 'releases' | 'tags' | 'changelog'
 export type ProxyMode = 'inherit' | 'proxy' | 'direct'
@@ -670,13 +699,24 @@ export interface AuditJobSummary {
   failed_last_24h: number
 }
 
+export interface JobsSummary extends AuditJobSummary {
+  by_kind: Record<string, number>
+}
+
 export interface RunsSummary {
   runs: RunSummary
   audit_jobs: AuditJobSummary
+  jobs: JobsSummary
 }
 
 export type AuditJobListQuery = PageQuery & {
   release_id?: number
+  repo_id?: number
+  status?: AuditJobStatus
+}
+
+export type JobListQuery = PageQuery & {
+  kind?: string
   repo_id?: number
   status?: AuditJobStatus
 }

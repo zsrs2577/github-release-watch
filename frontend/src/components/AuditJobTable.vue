@@ -49,7 +49,7 @@ function triggerLabel(trigger: string | null): string {
           <td>
             <div>{{ formatDateTime(job.updated_at) }}</div>
             <div class="muted small">
-              <router-link class="link" :to="{ name: 'audit-job-detail', params: { id: job.id } }">
+              <router-link class="link" :to="{ name: 'job-detail', params: { id: job.id } }">
                 #{{ job.id }}
               </router-link>
               · 创建 {{ formatDateTime(job.created_at) }}
@@ -94,7 +94,7 @@ function triggerLabel(trigger: string | null): string {
             <span v-else class="muted">—</span>
           </td>
           <td class="nowrap">
-            <router-link class="link" :to="{ name: 'audit-job-detail', params: { id: job.id } }">
+            <router-link class="link" :to="{ name: 'job-detail', params: { id: job.id } }">
               查看
             </router-link>
           </td>

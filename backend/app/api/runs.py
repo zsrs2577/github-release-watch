@@ -90,6 +90,18 @@ def runs_summary(db: Session = Depends(get_db)) -> dict:
             .group_by(Job.status)
         ).all()
     }
+    job_counts = {
+        str(status): int(count)
+        for status, count in db.execute(
+            select(Job.status, func.count()).group_by(Job.status)
+        ).all()
+    }
+    job_kind_counts = {
+        str(kind): int(count)
+        for kind, count in db.execute(
+            select(Job.kind, func.count()).group_by(Job.kind)
+        ).all()
+    }
     audit_failed_last_24h = int(
         db.execute(
             select(func.count())
@@ -99,6 +111,14 @@ def runs_summary(db: Session = Depends(get_db)) -> dict:
                 Job.status == "failed",
                 Job.updated_at >= since,
             )
+        ).scalar()
+        or 0
+    )
+    jobs_failed_last_24h = int(
+        db.execute(
+            select(func.count())
+            .select_from(Job)
+            .where(Job.status == "failed", Job.updated_at >= since)
         ).scalar()
         or 0
     )
@@ -118,6 +138,15 @@ def runs_summary(db: Session = Depends(get_db)) -> dict:
             "done": audit_counts.get("done", 0),
             "failed": audit_counts.get("failed", 0),
             "failed_last_24h": audit_failed_last_24h,
+        },
+        "jobs": {
+            "total": sum(job_counts.values()),
+            "queued": job_counts.get("queued", 0),
+            "running": job_counts.get("running", 0),
+            "done": job_counts.get("done", 0),
+            "failed": job_counts.get("failed", 0),
+            "failed_last_24h": jobs_failed_last_24h,
+            "by_kind": job_kind_counts,
         },
     }
 

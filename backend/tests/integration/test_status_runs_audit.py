@@ -250,6 +250,15 @@ def test_runs_summary_counts_runs_and_audit_jobs(client, settings) -> None:
         "failed": 2,
         "failed_last_24h": 1,
     }
+    assert body["jobs"] == {
+        "total": 6,
+        "queued": 2,
+        "running": 1,
+        "done": 1,
+        "failed": 2,
+        "failed_last_24h": 1,
+        "by_kind": {"audit_release": 5, "fetch_repo": 1},
+    }
 
 
 def test_audit_log_filters_pagination_and_detail(client, settings) -> None:
