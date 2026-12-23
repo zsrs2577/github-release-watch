@@ -11,7 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from ..core.timeutil import to_iso
-from ..db.models import Audit, AuditLog, Release, Repo, Run, SessionRecord
+from ..db.models import Audit, AuditLog, Job, Release, Repo, Run, SessionRecord
 from ..services import about as about_service
 from ..services import auth, github_oauth, secrets as secrets_service, settings as settings_service
 
@@ -388,7 +388,25 @@ def release_detail(release: Release, repo: Repo, audit: Audit | None, db: Sessio
     }
 
 
-def review_item(release: Release, repo: Repo, audit: Audit) -> dict[str, Any]:
+def _review_audit_job(job: Job | None) -> dict[str, Any] | None:
+    if job is None:
+        return None
+    return {
+        "id": job.id,
+        "status": job.status,
+        "attempts": int(job.attempts or 0),
+        "last_error": job.last_error,
+        "updated_at": to_iso(job.updated_at),
+        "leased_until": to_iso(job.leased_until),
+    }
+
+
+def review_item(
+    release: Release,
+    repo: Repo,
+    audit: Audit,
+    audit_job: Job | None = None,
+) -> dict[str, Any]:
     return {
         "release_id": release.id,
         "version": release.version,
@@ -409,6 +427,7 @@ def review_item(release: Release, repo: Repo, audit: Audit) -> dict[str, Any]:
         "final_md": audit.final_md,
         "review_note": audit.review_note,
         "error": audit.error,
+        "audit_job": _review_audit_job(audit_job),
     }
 
 

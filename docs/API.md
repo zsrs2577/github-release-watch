@@ -514,14 +514,19 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
         "model": "deepseek-chat", "updated_at": "2026-12-17T01:01:00Z"
       },
       "draft_md": "...", "final_md": null, "review_note": null,
-      "error": null
+      "error": null,
+      "audit_job": {
+        "id": 800, "status": "running", "attempts": 2,
+        "last_error": "LLM 上游错误 HTTP 502: Bad Gateway",
+        "updated_at": "2026-12-23T06:07:52Z", "leased_until": "2026-12-23T06:17:52Z"
+      }
     }
   ],
   "total": 1, "page": 1, "page_size": 20
 }
 ```
 
-排序：`audit.updated_at DESC`。
+排序：`audit.updated_at DESC`。`error` 为审核记录自身的失败原因（最终失败时写入）；`audit_job` 为该版本最新一条审核任务（`audit_release`）的摘要，没有任务时为 `null`。审核任务处于排队/运行/重试中时，前端待审卡片会直接用 `audit_job.last_error` 展示最近一次失败原因，无需进入版本详情查看「审核任务记录」。
 
 ### 批量操作（`POST /api/reviews/bulk`）
 

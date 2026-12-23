@@ -1195,6 +1195,42 @@ def test_reviews_list_filters(client, settings) -> None:
     assert client.get("/api/reviews", params={"status": "bogus"}).status_code == 422
 
 
+def test_reviews_include_latest_audit_job_error(client, settings) -> None:
+    client.settings = settings
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, name="ErrRepo", url="https://github.com/acme/errrepo")
+    rid = repo["id"]
+    vid = seed_release(client, rid, "v1.0.0", audit_status="draft", draft_md=None)
+    failed_vid = seed_release(client, rid, "v1.1.0", audit_status="failed")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        old_job, _ = jobs_service.enqueue_audit(db, vid, "auto")
+        old_job.status = "failed"
+        old_job.attempts = 1
+        old_job.last_error = "旧错误"
+        old_job.updated_at = utcnow() - timedelta(minutes=5)
+        db.flush()
+        latest_job, created = jobs_service.enqueue_audit(db, vid, "auto")
+        assert created is True
+        latest_job.status = "running"
+        latest_job.attempts = 2
+        latest_job.last_error = "LLM 上游错误 HTTP 502: Bad Gateway"
+        latest_job.leased_until = utcnow() + timedelta(minutes=10)
+        latest_job.updated_at = utcnow()
+        db.flush()
+        latest_id = latest_job.id
+    body = client.get("/api/reviews", params={"status": "pending"}).json()
+    item = next(row for row in body["items"] if row["release_id"] == vid)
+    job = item["audit_job"]
+    assert job["id"] == latest_id
+    assert job["status"] == "running"
+    assert job["attempts"] == 2
+    assert "HTTP 502" in job["last_error"]
+    assert job["updated_at"] and job["leased_until"]
+    failed_item = next(row for row in body["items"] if row["release_id"] == failed_vid)
+    assert failed_item["audit_job"] is None
+
+
 def test_reviews_bulk_actions(client, settings) -> None:
     client.settings = settings
     rid, ids = _seed_review_mix(client)

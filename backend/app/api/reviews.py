@@ -7,7 +7,7 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session
 
 from ..core.errors import AppError, validation_error
-from ..db.models import Audit, Release, Repo
+from ..db.models import Audit, Job, Release, Repo
 from ..schemas.requests import BulkReviewRequest
 from ..schemas.serializers import review_item
 from ..services import audit as audit_service
@@ -30,6 +30,29 @@ router = APIRouter(
 )
 
 _STATUS_VALUES = {"pending", "draft", "failed", "approved", "rejected", "all"}
+
+
+def _latest_audit_jobs(db: Session, release_ids: list[int]) -> dict[int, Job]:
+    """一次查询当前页每个版本最新的审核任务（用于在待审卡片直接展示错误）。"""
+
+    key_to_release = {jobs.audit_dedupe_key(rid): rid for rid in release_ids}
+    if not key_to_release:
+        return {}
+    rows = (
+        db.execute(
+            select(Job)
+            .where(Job.kind == jobs.JOB_AUDIT, Job.dedupe_key.in_(list(key_to_release)))
+            .order_by(Job.updated_at.desc(), Job.id.desc())
+        )
+        .scalars()
+        .all()
+    )
+    latest: dict[int, Job] = {}
+    for job in rows:
+        rid = key_to_release.get(job.dedupe_key or "")
+        if rid is not None and rid not in latest:
+            latest[rid] = job
+    return latest
 
 
 def _like_pattern(value: str) -> str:
@@ -87,8 +110,12 @@ def list_reviews(
         .offset((page - 1) * page_size)
         .limit(page_size)
     ).all()
+    latest_jobs = _latest_audit_jobs(db, [audit.release_id for _, _, audit in rows])
     return {
-        "items": [review_item(release, repo, audit) for release, repo, audit in rows],
+        "items": [
+            review_item(release, repo, audit, latest_jobs.get(audit.release_id))
+            for release, repo, audit in rows
+        ],
         "total": total,
         "page": page,
         "page_size": page_size,
