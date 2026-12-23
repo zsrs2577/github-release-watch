@@ -235,6 +235,8 @@ github-release-watch/
 | `llm_retries` | 3 | 0–10；调用失败重试 |
 | `llm_auto_audit` | true | 新版本自动审核；LLM 未配置时跳过并记入 run meta |
 | `llm_daily_token_budget` | 0 | 0 表示不限制；最近 24 小时 token 总量上限 |
+| `llm_quiet_hours_enabled` | false | 禁止审核时段一键开关；关闭后时段配置完整保留 |
+| `llm_quiet_hours` | 全天空 | `{"days":{"0".."6":{"enabled":bool,"windows":[{"start":"HH:MM:SS","end":"HH:MM:SS"}]}}}`；按 `timezone` 判定，不跨天，结束可到 `24:00:00` |
 | `llm_price_input_per_million` | 0 | 可选，美元/百万输入 token |
 | `llm_price_output_per_million` | 0 | 可选，美元/百万输出 token |
 | `llm_proxy` | 空（敏感） | LLM 请求代理 |
@@ -406,6 +408,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；单次任务内校验失败带错误重试一次，仍失败抛 `AuditValidationError` 并按任务级规则自动重试；任务级重试耗尽后标记 `failed`，再由调度器按失败审核自动重试设置重新入队；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
 - 缓存：key=`sha256(prompt_version|model|input_hash|schema_version)`，命中 `llm_cache` 直接复用，不重复计费。
 - 预算：最近 24 小时 `llm_calls` token 总数超过 `llm_daily_token_budget`（>0 时）则停止自动审核/拒绝手动审核入队；记录用量。
+- 禁止审核时段（quiet hours）：`llm_quiet_hours_enabled=true` 时，调度器在 `_claim_jobs` 对 LLM 任务（`audit_release`/`release_packages`/`repo_about`/`repo_about_refresh`）跳过领取，任务保持 `queued`，时段结束后自动开始；抓取类任务不受影响。判定使用站点时区 `timezone`（默认与容器 `TZ`/`APP_TZ` 一致）的自然日与 `[start, end)` 区间，每天可配多个时段、按周一至周日分别配置，**不支持跨天**，结束时间允许 `24:00:00`。时段与模型配置完全独立，换模型不影响已保存的时间段。`/api/status` 的 `scheduler.llm_quiet_hours` 返回 `enabled/blocked/blocked_until/timezone/local_time/weekday`；`/api/settings` 的 `meta.timezone` 返回站点时区、容器时区、UTC 偏移与是否一致，供设置页明确展示。
 - 成本：按可选 `llm_price_input_per_million` / `llm_price_output_per_million` 估算 `cost_usd`，未配置为 0。
 - 安全：模型无工具、无网络、不可修改配置；只接受 JSON schema；原文保留以便回查。
 

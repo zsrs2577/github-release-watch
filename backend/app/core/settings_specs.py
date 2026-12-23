@@ -12,7 +12,7 @@ from typing import Any
 @dataclass(frozen=True)
 class SettingSpec:
     key: str
-    kind: str  # int / float / bool / str / enum / url / llm_url / timezone / json
+    kind: str  # int / float / bool / str / enum / url / llm_url / timezone / json / quiet_hours
     default: Any
     minimum: float | None = None
     maximum: float | None = None
@@ -23,6 +23,13 @@ class SettingSpec:
 
 PACKAGE_PLATFORMS = ("windows", "linux", "macos", "other")
 PACKAGE_ARCHES = ("x64", "x86", "arm64", "universal", "unknown")
+LLM_QUIET_DAY_KEYS = ("0", "1", "2", "3", "4", "5", "6")  # 0=周一 … 6=周日
+
+LLM_QUIET_HOURS_DEFAULT = {
+    "timezone": "",
+    "days": {key: {"enabled": False, "windows": []} for key in LLM_QUIET_DAY_KEYS},
+}
+
 PACKAGE_TARGET_DEFAULT = [
     {"label": "Windows x64", "platform": "windows", "arch": "x64"},
     {"label": "Ubuntu/Debian x86_64", "platform": "linux", "arch": "x64"},
@@ -88,6 +95,9 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("llm_retries", "int", 3, minimum=0, maximum=10),
     _spec("llm_auto_audit", "bool", True),
     _spec("llm_daily_token_budget", "int", 0, minimum=0, maximum=10**12),
+    # 禁止审核时段：按「容器时区」的自然日与 [start,end) 区间判定；不跨天，08:00:00–24:00:00。
+    _spec("llm_quiet_hours_enabled", "bool", False),
+    _spec("llm_quiet_hours", "quiet_hours", LLM_QUIET_HOURS_DEFAULT),
     _spec("llm_price_input_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_price_output_per_million", "float", 0.0, minimum=0, maximum=10**6),
     _spec("llm_proxy", "url", "", sensitive=True),

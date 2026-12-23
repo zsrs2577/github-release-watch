@@ -10,7 +10,7 @@ from ..db.models import Audit, Release, Repo, SessionRecord
 from ..schemas.requests import ApproveRequest, RejectRequest, VersionPatchRequest
 from ..schemas.serializers import release_detail
 from ..services import audit as audit_service
-from ..services import fetcher, jobs, review
+from ..services import fetcher, jobs, quiet_hours, review, settings as settings_service
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -159,9 +159,15 @@ def reaudit_version(
         ip=ip,
         session_id=prefix,
     )
+    quiet_note = quiet_hours.block_note(settings_service.get_effective_values(db))
     db.commit()
     wake_scheduler(request)
-    return {"job_id": job.id, "enqueued": bool(created)}
+    return {
+        "job_id": job.id,
+        "enqueued": bool(created),
+        "quiet_hours_blocked": bool(quiet_note),
+        "quiet_hours_note": quiet_note,
+    }
 
 
 @router.post("/{release_id}/refetch", dependencies=[Depends(require_elevate)])

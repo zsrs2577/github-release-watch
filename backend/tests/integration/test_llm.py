@@ -904,3 +904,98 @@ def test_audit_truncated_output_retries_with_condensed_instruction(app_factory) 
         assert payload["items"][0]["text_zh"] == "精简后的核心变更"
         assert audit.status == "draft"
         assert audit.error is None
+
+
+def _quiet_hours_all_day_for_today() -> dict:
+    """把「今天」（按 Asia/Shanghai）设为 00:00:00–24:00:00 全天禁止。"""
+
+    from datetime import timezone as _tz
+
+    from app.core.timeutil import get_zone
+
+    local = utcnow().replace(tzinfo=_tz.utc).astimezone(get_zone("Asia/Shanghai"))
+    weekday = str(local.weekday())
+    days = {
+        key: {"enabled": False, "windows": []}
+        for key in ("0", "1", "2", "3", "4", "5", "6")
+    }
+    days[weekday] = {"enabled": True, "windows": [{"start": "00:00:00", "end": "24:00:00"}]}
+    return {"days": days}
+
+
+def test_quiet_hours_block_llm_jobs_but_not_fetch(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "timezone": "Asia/Shanghai",
+            "llm_quiet_hours_enabled": True,
+            "llm_quiet_hours": _quiet_hours_all_day_for_today(),
+        },
+    )
+    job_id = _enqueue_and_tick(client, vid)
+    # 禁止时段内：审核任务保持排队，LLM 未被调用
+    assert mock.calls == []
+    with client.app.state.runtime.session() as db:
+        job = db.get(Job, job_id)
+        assert job.status == "queued"
+        assert job.attempts == 0
+
+    status = client.get("/api/status").json()
+    quiet = status["scheduler"]["llm_quiet_hours"]
+    assert quiet["enabled"] is True
+    assert quiet["blocked"] is True
+    assert quiet["timezone"] == "Asia/Shanghai"
+    assert quiet["blocked_until"]
+
+    # 关闭开关后立即恢复审核，且时段配置仍完整保留
+    saved = client.get("/api/settings").json()
+    assert saved["values"]["llm_quiet_hours"]["days"]
+    client.put("/api/settings", headers=headers, json={"llm_quiet_hours_enabled": False})
+    after = client.get("/api/settings").json()
+    assert after["values"]["llm_quiet_hours_enabled"] is False
+    assert after["values"]["llm_quiet_hours"] == saved["values"]["llm_quiet_hours"]
+    client.app.state.scheduler.tick(wait=True)
+    assert len(mock.calls) == 1
+    with client.app.state.runtime.session() as db:
+        assert db.get(Job, job_id).status == "done"
+
+
+def test_quiet_hours_window_outside_does_not_block(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings)
+    # 每天 00:00:00–00:00:01 的极小窗口：正常不会命中，审核应立即执行
+    days = {key: {"enabled": True, "windows": [{"start": "00:00:00", "end": "00:00:01"}]}
+            for key in ("0", "1", "2", "3", "4", "5", "6")}
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={"llm_quiet_hours_enabled": True, "llm_quiet_hours": {"days": days}},
+    )
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 1
+
+
+def test_reaudit_response_reports_quiet_hours_block(app_factory) -> None:
+    mock = LlmMock()
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings)
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={
+            "timezone": "Asia/Shanghai",
+            "llm_quiet_hours_enabled": True,
+            "llm_quiet_hours": _quiet_hours_all_day_for_today(),
+        },
+    )
+    response = client.post(f"/api/versions/{vid}/reaudit", headers=headers)
+    assert response.status_code == 200
+    body = response.json()
+    assert body["enqueued"] is True
+    assert body["quiet_hours_blocked"] is True
+    assert "禁止审核时段" in body["quiet_hours_note"]

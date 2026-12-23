@@ -43,6 +43,8 @@ EXPECTED_VALUE_KEYS = {
     "llm_retries",
     "llm_auto_audit",
     "llm_daily_token_budget",
+    "llm_quiet_hours_enabled",
+    "llm_quiet_hours",
     "llm_price_input_per_million",
     "llm_price_output_per_million",
     "llm_proxy",

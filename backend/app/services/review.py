@@ -14,7 +14,7 @@ from ..core.logging import get_logger
 from ..core.timeutil import utcnow
 from ..db.models import Audit, Job, Release
 from ..schemas.audit import body_has_substantive_changes
-from . import jobs, llm, search, settings as settings_service
+from . import jobs, llm, quiet_hours, search, settings as settings_service
 
 logger = get_logger("review")
 
@@ -162,6 +162,7 @@ def enqueue_reaudit(
     if llm.budget_exhausted(db):
         raise AppError(429, "LLM_BUDGET_EXHAUSTED", "最近 24 小时 LLM token 预算已用尽")
     job, created = jobs.enqueue_audit(db, release.id, "reaudit", priority=10)
+    quiet_note = quiet_hours.block_note(settings_service.get_effective_values(db))
     if created and audit is not None:
         audit.status = "draft"
         audit.error = None
@@ -169,6 +170,8 @@ def enqueue_reaudit(
         audit.auto_retry_round = 0
         audit.updated_at = utcnow()
         db.flush()
+    if quiet_note and created:
+        logger.info("版本 %s 重新审核已入队但处于禁止时段：%s", release.version, quiet_note)
     return job, created
 
 

@@ -6,6 +6,7 @@ import PageHeader from '../components/PageHeader.vue'
 import SettingFieldRow from '../components/settings/SettingFieldRow.vue'
 import SecretFieldRow from '../components/settings/SecretFieldRow.vue'
 import GithubOAuthPanel from '../components/settings/GithubOAuthPanel.vue'
+import QuietHoursEditor from '../components/settings/QuietHoursEditor.vue'
 import SettingsToc from '../components/settings/SettingsToc.vue'
 import { authApi, githubOAuthApi, settingsApi } from '../api/endpoints'
 import type {
@@ -14,8 +15,11 @@ import type {
   GithubTestResult,
   LlmTestRequest,
   LlmTestResponse,
+  QuietHoursStatus,
+  QuietHoursValue,
   SettingsResponse,
   SettingsUpdatePayload,
+  TimezoneMeta,
 } from '../api/types'
 import { useAppStore } from '../stores/app'
 import { isElevatedUntil, useSessionStore } from '../stores/session'
@@ -135,6 +139,26 @@ const allValueDefs = computed<SettingFieldDef[]>(() => [
 
 const miscFields = computed<SettingFieldDef[]>(() => [...miscGroup.fields, ...extraFields.value.valueFields])
 
+const timezoneMeta = computed<TimezoneMeta | null>(() => settings.value?.meta.timezone ?? null)
+const quietStatus = computed<QuietHoursStatus | null>(() => settings.value?.meta.quiet_hours ?? null)
+
+const quietTimezoneNote = computed(() => {
+  const meta = timezoneMeta.value
+  if (!meta) return ''
+  if (meta.same_as_container) {
+    return `与容器时区一致（${meta.container}）；时间段按该时区的自然日与 00:00–24:00 判定。`
+  }
+  return `站点时区 ${meta.name} 与容器时区 ${meta.container || '未知'} 不同；时间段按站点时区 ${meta.name} 判定，请确认符合预期。`
+})
+
+function quietHoursValue(): QuietHoursValue | null {
+  const value = form['llm_quiet_hours']
+  if (value && typeof value === 'object' && !Array.isArray(value) && 'days' in value) {
+    return value as QuietHoursValue
+  }
+  return null
+}
+
 const adminMeta = computed(() => {
   const meta = settings.value?.meta
   if (!meta) return null
@@ -163,6 +187,10 @@ function isSensitive(key: string): boolean {
   return sensitiveKeys.value.has(key) || isSecretKey(key)
 }
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
 function isFormValue(value: unknown): value is SettingsFormValue {
   return (
     typeof value === 'string'
@@ -170,11 +198,13 @@ function isFormValue(value: unknown): value is SettingsFormValue {
     || typeof value === 'boolean'
     || value === null
     || Array.isArray(value)
+    || isPlainObject(value)
   )
 }
 
 function cloneFormValue(value: SettingsFormValue): SettingsFormValue {
   if (Array.isArray(value)) return value.map((item) => ({ ...item }))
+  if (isPlainObject(value)) return JSON.parse(JSON.stringify(value)) as SettingsFormValue
   return value
 }
 
@@ -718,6 +748,36 @@ onBeforeUnmount(() => {
               @update:model-value="(value) => setSecretInput(field.key, value)"
               @update:clear="(value) => setSecretClear(field.key, value)"
             />
+            <div
+              v-else-if="field.control === 'quiet_hours'"
+              :id="'setting-' + field.key"
+              class="setting-item setting-item--wide"
+              :class="{ 'setting-item--changed': isValueChanged(field.key) }"
+            >
+              <div class="setting-item-info">
+                <div class="setting-item-label">
+                  <span>{{ field.label }}</span>
+                  <n-tag v-if="isValueChanged(field.key)" type="info" size="small" :bordered="false">已修改</n-tag>
+                </div>
+                <p v-if="field.description" class="setting-item-desc">{{ field.description }}</p>
+                <p class="setting-item-meta muted small">
+                  时区：{{ timezoneMeta?.name ?? '—' }}（{{ timezoneMeta?.utc_offset ?? '—' }}）
+                  <template v-if="timezoneMeta"> · 当前 {{ timezoneMeta.local_time ?? '—' }}</template>
+                  <template v-if="timezoneMeta && !timezoneMeta.same_as_container">
+                    · 容器时区 {{ timezoneMeta.container || '未知' }}
+                  </template>
+                  <template v-if="quietStatus"> · {{ quietStatus.blocked ? '当前处于禁止时段' : '当前允许审核' }}</template>
+                </p>
+              </div>
+              <quiet-hours-editor
+                :value="quietHoursValue()"
+                :enabled="Boolean(form['llm_quiet_hours_enabled'])"
+                :timezone-name="timezoneMeta?.name ?? 'Asia/Shanghai'"
+                :timezone-note="quietTimezoneNote"
+                :disabled="saving"
+                @update:value="(value) => setValue('llm_quiet_hours', value)"
+              />
+            </div>
             <setting-field-row
               v-else
               :def="field"

@@ -443,7 +443,7 @@ def test_parse_packages_filters_configured_targets_and_labels() -> None:
 
 
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 48
+    assert len(SETTING_KEYS) == 50
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES
@@ -579,3 +579,90 @@ def test_classify_audit_failure() -> None:
     assert classify_audit_failure("LLM 上游错误", raw_body="body", status="draft") is None
     # 空正文优先归入正文缺失，即使错误是请求失败
     assert classify_audit_failure("LLM 请求超时", raw_body="") == FAILURE_MISSING_BODY
+
+
+def test_quiet_hours_normalize_and_validation() -> None:
+    from app.services import quiet_hours
+
+    value = quiet_hours.normalize(
+        {
+            "days": {
+                "0": {"enabled": True, "windows": [{"start": "0:00", "end": "8:00"}]},
+                "1": {"enabled": True, "windows": [{"start": "09:30", "end": "24:00:00"}]},
+            }
+        }
+    )
+    assert value["days"]["0"]["windows"] == [{"start": "00:00:00", "end": "08:00:00"}]
+    assert value["days"]["1"]["windows"] == [{"start": "09:30:00", "end": "24:00:00"}]
+    # 未提供的星期补默认空配置，保证结构稳定
+    assert value["days"]["6"] == {"enabled": False, "windows": []}
+
+    # 开始时间必须早于结束时间（不支持跨天）
+    with pytest.raises(ValueError, match="不支持跨天"):
+        quiet_hours.normalize({"days": {"0": {"enabled": True, "windows": [{"start": "22:00", "end": "06:00"}]}}})
+    # 24:00:00 只能作为结束时间
+    with pytest.raises(ValueError, match="超出范围"):
+        quiet_hours.normalize({"days": {"0": {"enabled": True, "windows": [{"start": "24:00:00", "end": "24:00:00"}]}}})
+    # 时段重叠必须报错
+    with pytest.raises(ValueError, match="重叠"):
+        quiet_hours.normalize(
+            {
+                "days": {
+                    "0": {
+                        "enabled": True,
+                        "windows": [
+                            {"start": "00:00:00", "end": "10:00:00"},
+                            {"start": "09:00:00", "end": "12:00:00"},
+                        ],
+                    }
+                }
+            }
+        )
+    # 未知星期
+    with pytest.raises(ValueError, match="未知星期"):
+        quiet_hours.normalize({"days": {"9": {"enabled": True, "windows": []}}})
+
+
+def test_quiet_hours_blocks_only_configured_window() -> None:
+    from app.services import quiet_hours
+
+    hours = quiet_hours.normalize(
+        {
+            "days": {
+                "0": {"enabled": True, "windows": [{"start": "00:00:00", "end": "08:00:00"}]},
+            }
+        }
+    )
+    # 2026-12-21 是周一；UTC 00:30 = 上海 08:30（不在窗口内）
+    blocked, _ = quiet_hours.is_blocked_now(
+        hours, tz_name="Asia/Shanghai", now=datetime(2026, 12, 21, 0, 30)
+    )
+    assert blocked is False
+    # UTC 23:30 周日 = 上海周一 07:30（在窗口内）
+    blocked, until = quiet_hours.is_blocked_now(
+        hours, tz_name="Asia/Shanghai", now=datetime(2026, 12, 20, 23, 30)
+    )
+    assert blocked is True
+    assert until == datetime(2026, 12, 21, 0, 0)  # 上海 08:00
+    # 未启用的星期不受影响
+    blocked, _ = quiet_hours.is_blocked_now(
+        hours, tz_name="Asia/Shanghai", now=datetime(2026, 12, 22, 0, 0)
+    )
+    assert blocked is False
+
+
+def test_quiet_hours_end_of_day_window() -> None:
+    from app.services import quiet_hours
+
+    hours = quiet_hours.normalize(
+        {"days": {"0": {"enabled": True, "windows": [{"start": "00:00:00", "end": "24:00:00"}]}}}
+    )
+    # 周一全天禁止
+    blocked, until = quiet_hours.is_blocked_now(
+        hours, tz_name="UTC", now=datetime(2026, 12, 21, 12, 0)
+    )
+    assert blocked is True
+    assert until == datetime(2026, 12, 22, 0, 0)
+    # 周二 00:00 起不再禁止
+    blocked, _ = quiet_hours.is_blocked_now(hours, tz_name="UTC", now=datetime(2026, 12, 22, 0, 0))
+    assert blocked is False
