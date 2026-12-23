@@ -223,7 +223,7 @@ def seed_release(
                 flags = {"breaking": True, "security": False, "major": False}
             audit = Audit(
                 release_id=release.id,
-                prompt_version="audit_v3",
+                prompt_version="audit_v4",
                 model="mock-model",
                 draft_json=json.dumps(
                     {

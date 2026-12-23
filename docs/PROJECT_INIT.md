@@ -231,7 +231,7 @@ github-release-watch/
 | `llm_temperature` | 0.2 | 0–2 |
 | `llm_timeout_seconds` | 120 | 10–600 |
 | `llm_max_output_tokens` | 4096 | 256–32768 |
-| `llm_max_input_chars` | 40000 | 1000–200000；原文截断长度 |
+| `llm_max_input_chars` | 80000 | 1000–200000；原文截断长度 |
 | `llm_retries` | 3 | 0–10；调用失败重试 |
 | `llm_auto_audit` | true | 新版本自动审核；LLM 未配置时跳过并记入 run meta |
 | `llm_daily_token_budget` | 0 | 0 表示不限制；最近 24 小时 token 总量上限 |
@@ -400,8 +400,9 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - `high_risk` 为 risk 任一项为 true，只表示项目自身的破坏性/安全/重大变更；不参与自动通过判断，批量人工通过时仍跳过（必须单条人工确认），页面标红。
 - 渲染 Markdown：`## <version> · <date>` + 分类条目 + 发布页链接；无可见变更时标注「无明显用户可见变更」。`draft_md` 即时渲染，`final_md` 可人工编辑。
-- 提示词文件 `backend/app/prompts/audit_v3.py`（或等价版本化文件），`prompt_version="audit_v3"`、`schema_version="audit_schema_v3"` 写入 audits 与 llm_calls；规则变更递增版本。`draft_json.summary` 为版本概要，版本详情页在「结构化审核结果」上方单独展示。
-- 历史审核补全：`python -m app.cli summarize-audits [--force]` 可为已有 `draft_json` 补生成 `summary`（`summary_v1` 提示词，仅更新 `draft_json.summary`，不改变审核状态、草稿/定稿与审核时间）；审核任务重新执行也会按 audit_v3 自动生成概要。
+- 提示词文件 `backend/app/prompts/audit_v4.py`（或等价版本化文件），`prompt_version="audit_v4"`、`schema_version="audit_schema_v4"` 写入 audits 与 llm_calls；规则变更递增版本。`draft_json.summary` 为版本概要，版本详情页在「结构化审核结果」上方单独展示。
+- audit_v4 针对两类失败做了修正：① 条目末尾的 `@用户名` 只是贡献者标记，必须删除标记后保留条目主体，不得因此判定「无可见变更」；② 原文很长时要求合并同类项（items ≤ 20、text_zh ≤ 50 字），避免输出被 max_tokens 截断；输入截断时会在提示中告知模型「不得据此推断没有其他变更」。
+- 历史审核补全：`python -m app.cli summarize-audits [--force]` 可为已有 `draft_json` 补生成 `summary`（`summary_v1` 提示词，仅更新 `draft_json.summary`，不改变审核状态、草稿/定稿与审核时间）；审核任务重新执行也会按 audit_v4 自动生成概要。`python -m app.cli reaudit-suspicious [--apply]` 用于列出/重新入队「判定无可见变更但原文含多条变更」的疑似误判记录。
 - 调用：超时、重试（`llm_retries`）、JSON 解析与 Pydantic 校验；单次任务内校验失败带错误重试一次，仍失败抛 `AuditValidationError` 并按任务级规则自动重试；任务级重试耗尽后标记 `failed`，再由调度器按失败审核自动重试设置重新入队；记录 `llm_calls`（token、耗时、成本估算、状态、错误）。
 - 缓存：key=`sha256(prompt_version|model|input_hash|schema_version)`，命中 `llm_cache` 直接复用，不重复计费。
 - 预算：最近 24 小时 `llm_calls` token 总数超过 `llm_daily_token_budget`（>0 时）则停止自动审核/拒绝手动审核入队；记录用量。

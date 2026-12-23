@@ -519,7 +519,8 @@ onMounted(() => {
         <div v-if="!draftJson" class="muted">该审核记录没有结构化 JSON 数据（可能为人工编辑或历史数据）。</div>
         <template v-else>
           <n-alert v-if="draftJson.no_user_visible_changes" type="info" :bordered="false" class="mb-12">
-            模型判断：该版本无明显用户可见变更。
+            模型判断：该版本无明显用户可见变更。若左侧原文明显包含多条功能/修复条目，可能是旧版提示词、
+            条目末尾的 @用户名 或长文本截断导致的误判，请点击「重新审核」应用新版提示词。
           </n-alert>
           <n-empty v-if="auditItems.length === 0 && !draftJson.no_user_visible_changes" description="没有结构化变更条目" size="small" />
           <div v-else class="audit-items">

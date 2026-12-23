@@ -92,7 +92,7 @@ def test_settings_response_structure(client, settings) -> None:
     assert body["values"]["llm_temperature"] == 0.2
     assert body["values"]["llm_timeout_seconds"] == 120
     assert body["values"]["llm_max_output_tokens"] == 4096
-    assert body["values"]["llm_max_input_chars"] == 40000
+    assert body["values"]["llm_max_input_chars"] == 80000
     assert body["values"]["package_targets"] == [
         {"label": "Windows x64", "platform": "windows", "arch": "x64"},
         {"label": "Ubuntu/Debian x86_64", "platform": "linux", "arch": "x64"},

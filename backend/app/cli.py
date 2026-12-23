@@ -202,6 +202,62 @@ def _cmd_summarize_audits(args: argparse.Namespace) -> int:
         return 0 if failed == 0 else 1
 
 
+def _cmd_reaudit_suspicious(args: argparse.Namespace) -> int:
+    """找出「无可见变更」但原文有多条变更的审核，默认只列出，--apply 才重新入队。"""
+
+    from .schemas.audit import body_has_substantive_changes
+    from .services import review
+
+    runtime = build_runtime(AppSettings.from_env(), initialize=True)
+    with runtime.session() as db:
+        rows = db.execute(
+            select(Audit, Release)
+            .join(Release, Release.id == Audit.release_id)
+            .where(Audit.draft_json.is_not(None))
+            .order_by(Audit.id.asc())
+        ).all()
+        candidates: list[tuple[Audit, Release]] = []
+        for audit, release in rows:
+            try:
+                payload = json.loads(audit.draft_json or "{}")
+            except ValueError:
+                continue
+            if not isinstance(payload, dict) or not payload.get("no_user_visible_changes"):
+                continue
+            if not body_has_substantive_changes(release.raw_body or ""):
+                continue
+            candidates.append((audit, release))
+        limit = max(1, int(args.limit))
+        print(f"疑似误判的审核记录：{len(candidates)} 条（仅处理前 {limit} 条）")
+        enqueued = failed = 0
+        for audit, release in candidates[:limit]:
+            if not args.apply:
+                print(
+                    f"[dry-run] #audit {audit.id} {release.version} "
+                    f"prompt={audit.prompt_version or '—'} status={audit.status} "
+                    f"原文 {len(release.raw_body or '')} 字符"
+                )
+                continue
+            try:
+                job, created = review.enqueue_reaudit(db, runtime, release, audit)
+                db.commit()
+            except Exception as exc:  # noqa: BLE001 - 单条失败继续
+                db.rollback()
+                failed += 1
+                print(f"#audit {audit.id} {release.version}: 入队失败：{exc}", file=sys.stderr)
+                continue
+            enqueued += 1
+            print(
+                f"#audit {audit.id} {release.version}: 已入队任务 #{job.id} "
+                f"created={created} prompt={audit.prompt_version or '—'}"
+            )
+        if args.apply:
+            print(f"汇总：入队 {enqueued}，失败 {failed}")
+        else:
+            print("这是 dry-run；确认后追加 --apply 才会重新入队。")
+        return 0 if failed == 0 else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m app.cli",
@@ -242,6 +298,14 @@ def build_parser() -> argparse.ArgumentParser:
     p_summarize = sub.add_parser("summarize-audits", help="为缺少版本概要的历史审核补生成 summary")
     p_summarize.add_argument("--force", action="store_true", help="已有概要的审核也重新生成")
     p_summarize.set_defaults(func=_cmd_summarize_audits)
+
+    p_reaudit = sub.add_parser(
+        "reaudit-suspicious",
+        help="列出「无可见变更」但原文含多条变更的审核；--apply 时重新入队",
+    )
+    p_reaudit.add_argument("--apply", action="store_true", help="真正入队（默认只列出，不修改数据）")
+    p_reaudit.add_argument("--limit", type=int, default=100, help="最多处理多少条（默认 100）")
+    p_reaudit.set_defaults(func=_cmd_reaudit_suspicious)
 
     return parser
 

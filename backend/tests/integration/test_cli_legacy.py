@@ -330,3 +330,130 @@ def test_export_and_imported_data_served(monkeypatch, tmp_path, capsys) -> None:
         for path in export_dir2.rglob("*"):
             if path.is_file():
                 assert "sk-export-secret-khva" not in path.read_text(encoding="utf-8", errors="replace")
+
+
+def test_cli_reaudit_suspicious_dry_run_and_apply(monkeypatch, tmp_path, capsys) -> None:
+    data_dir = tmp_path / "reauditcli"
+    data_dir.mkdir()
+    monkeypatch.setenv("APP_DATA_DIR", str(data_dir))
+    _clean_env(monkeypatch)
+    assert cli.main(["migrate"]) == 0
+
+    import json as _json
+    from datetime import timedelta as _timedelta
+
+    from app.core.timeutil import utcnow as _utcnow
+    from app.db.engine import make_session_factory
+    from app.db.models import Audit, Job, Release, Repo
+
+    engine = create_engine_for(data_dir)
+    factory = make_session_factory(engine)
+    now = _utcnow()
+    with factory() as db:
+        repo = Repo(
+            name="Suspicious",
+            url="https://github.com/acme/suspicious",
+            owner="acme",
+            repo="suspicious",
+            channel="stable",
+            source_strategy="auto",
+            proxy_mode="inherit",
+            enabled=True,
+            next_check_at=now + _timedelta(hours=1),
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(repo)
+        db.flush()
+        body = "\n".join(
+            f"- 支持第 {index} 项用户可见功能，改善相关行为并修复边界问题。 @user{index}"
+            for index in range(8)
+        )
+        release = Release(
+            repo_id=repo.id,
+            version="v3.0.0",
+            published_at=now,
+            is_prerelease=False,
+            source_url="https://github.com/acme/suspicious/releases/tag/v3.0.0",
+            raw_body=body,
+            raw_hash="hash",
+            body_source="api",
+            is_baseline=False,
+            fetched_at=now,
+        )
+        db.add(release)
+        db.flush()
+        db.add(
+            Audit(
+                release_id=release.id,
+                prompt_version="audit_v1",
+                model="old-model",
+                draft_json=_json.dumps(
+                    {
+                        "summary": "该版本没有用户可见变更。",
+                        "no_user_visible_changes": True,
+                        "confidence": "high",
+                        "risk": {"breaking": False, "security": False, "major": False},
+                        "items": [],
+                        "notes": "",
+                    },
+                    ensure_ascii=False,
+                ),
+                draft_md="## v3.0.0\n\n- 无明显用户可见变更\n",
+                final_md=None,
+                status="approved",
+                confidence="high",
+                high_risk=False,
+                risk_flags_json=_json.dumps({"breaking": False, "security": False, "major": False}),
+                tokens_in=0,
+                tokens_out=0,
+                cost_usd=0.0,
+                error=None,
+                auto_retry_round=0,
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        db.commit()
+
+    assert cli.main(["reaudit-suspicious"]) == 0
+    out = capsys.readouterr().out
+    assert "疑似误判的审核记录：1 条" in out
+    assert "[dry-run]" in out and "v3.0.0" in out
+    with factory() as db:
+        assert db.query(Job).count() == 0
+        audit = db.query(Audit).first()
+        assert audit.status == "approved"
+
+    # 未配置 LLM 时拒绝入队并计入失败，不修改审核状态
+    assert cli.main(["reaudit-suspicious", "--apply"]) == 1
+    assert "LLM 未配置完整" in capsys.readouterr().err
+    with factory() as db:
+        assert db.query(Job).count() == 0
+        assert db.query(Audit).first().status == "approved"
+
+    # 配置 LLM 后再执行 --apply 才真正入队
+    from app.core.config import AppSettings as _AppSettings
+    from app.services import secrets as _secrets
+    from app.services import settings as _settings
+    from app.services.runtime import build_runtime as _build_runtime
+
+    runtime = _build_runtime(_AppSettings.from_env(), initialize=True)
+    with runtime.session() as db:
+        _settings.update_settings(
+            db,
+            runtime,
+            {"llm_base_url": "https://llm.test/v1", "llm_model": "audit-model"},
+        )
+        _secrets.set_secret(db, runtime, "llm_api_key", "sk-status-1")
+        db.commit()
+
+    assert cli.main(["reaudit-suspicious", "--apply"]) == 0
+    out = capsys.readouterr().out
+    assert "已入队任务" in out
+    with factory() as db:
+        job = db.query(Job).filter(Job.kind == "audit_release").first()
+        assert job is not None and job.status == "queued"
+        audit = db.query(Audit).first()
+        assert audit.status == "draft"
+        assert audit.reviewed_at is None

@@ -949,7 +949,7 @@ def discover_remote_versions(
     raw_base = config.github_raw_base
     retries = int(values.get("github_request_retries", 2))
     timeout = float(values.get("github_request_timeout_seconds", 20))
-    max_body_chars = int(values.get("llm_max_input_chars", 40000))
+    max_body_chars = int(values.get("llm_max_input_chars", 80000))
     tz_name = str(values.get("timezone", "Asia/Shanghai"))
     strategy = (repo.source_strategy or "auto").lower()
     channel = (repo.channel or "stable").lower()

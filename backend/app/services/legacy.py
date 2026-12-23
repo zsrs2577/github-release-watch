@@ -507,7 +507,7 @@ def import_legacy(runtime: Any, legacy_dir: str | Path) -> dict[str, Any]:
                     summary=summary,
                 )
         # raw
-        max_body_chars = int(settings_service.get_setting(db, "llm_max_input_chars") or 40000)
+        max_body_chars = int(settings_service.get_setting(db, "llm_max_input_chars") or 80000)
         _import_raw(
             db,
             runtime,
