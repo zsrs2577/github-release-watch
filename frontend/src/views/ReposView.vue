@@ -18,7 +18,7 @@ import {
   NTag,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
-import { iconsApi, repoGroupsApi, reposApi } from '../api/endpoints'
+import { iconsApi, repoGroupsApi, reposApi, settingsApi } from '../api/endpoints'
 import type {
   IconLibraryItem,
   IconSourceType,
@@ -65,6 +65,11 @@ const now = useNow(30_000)
 
 const repos = ref<RepoSummary[]>([])
 const groups = ref<RepoGroup[]>([])
+/** 新建仓库的默认渠道/来源策略：跟随设置页「仓库与调度」的全局默认。 */
+const newRepoDefaults = reactive({
+  channel: 'stable' as RepoChannel,
+  source_strategy: 'auto' as SourceStrategy,
+})
 const loading = ref(true)
 const refreshing = ref(false)
 const error = ref('')
@@ -109,8 +114,8 @@ const collapsedGroups = ref<Record<string, boolean>>(readCollapsedGroups())
 const form = reactive({
   url: '',
   name: '',
-  channel: 'stable' as RepoChannel,
-  source_strategy: 'auto' as SourceStrategy,
+  channel: newRepoDefaults.channel as RepoChannel,
+  source_strategy: newRepoDefaults.source_strategy as SourceStrategy,
   followGlobalInterval: true,
   interval_minutes: null as number | null,
   followGlobalBaseline: true,
@@ -197,12 +202,19 @@ async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   if (silent) refreshing.value = true
   try {
-    const [repoResponse, groupResponse] = await Promise.all([
+    const [repoResponse, groupResponse, settingsResponse] = await Promise.all([
       reposApi.list(),
       repoGroupsApi.list(),
+      // 设置读取失败不阻断仓库列表；退回后端默认值。
+      settingsApi.get().catch(() => null),
     ])
     repos.value = repoResponse.items
     groups.value = groupResponse.items
+    if (settingsResponse) {
+      const values = settingsResponse.values
+      newRepoDefaults.channel = (values.default_channel ?? 'stable') as RepoChannel
+      newRepoDefaults.source_strategy = (values.default_source_strategy ?? 'auto') as SourceStrategy
+    }
     error.value = ''
   } catch (caught) {
     error.value = errorText(caught)
@@ -217,8 +229,8 @@ function openCreate(): void {
   editingId.value = null
   form.url = ''
   form.name = ''
-  form.channel = 'stable'
-  form.source_strategy = 'auto'
+  form.channel = newRepoDefaults.channel
+  form.source_strategy = newRepoDefaults.source_strategy
   form.followGlobalInterval = true
   form.interval_minutes = null
   form.followGlobalBaseline = true

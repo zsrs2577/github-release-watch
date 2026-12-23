@@ -442,7 +442,7 @@ def test_parse_packages_filters_configured_targets_and_labels() -> None:
 
 
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 47
+    assert len(SETTING_KEYS) == 48
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES
@@ -456,6 +456,33 @@ def test_settings_specs_consistency() -> None:
     assert DEFAULT_VALUES["review_auto_retry_enabled"] is True
     assert DEFAULT_VALUES["review_auto_retry_max_rounds"] == 0
     assert DEFAULT_VALUES["version_refetch_max_attempts"] == 2
+    assert DEFAULT_VALUES["llm_concurrency"] == 3
+    assert DEFAULT_VALUES["github_request_interval_seconds"] == 1.0
+
+
+def test_github_request_pacing(monkeypatch) -> None:
+    class FakeClock:
+        def __init__(self) -> None:
+            self.now = 1000.0
+            self.sleeps: list[float] = []
+
+        def monotonic(self) -> float:
+            return self.now
+
+        def sleep(self, seconds: float) -> None:
+            self.sleeps.append(seconds)
+            self.now += seconds
+
+    clock = FakeClock()
+    monkeypatch.setattr(github, "time", clock)
+    monkeypatch.setattr(github, "_REQUEST_PACE_LAST", 0.0)
+    assert github.request_interval({"github_request_interval_seconds": 1}) == 1.0
+    assert github.request_interval({"github_request_interval_seconds": 0}) == 0.0
+    assert github.request_interval({"github_request_interval_seconds": 99}) == 60.0
+    github.pace_request(1.0)
+    github.pace_request(1.0)
+    github.pace_request(0)
+    assert clock.sleeps == [1.0]
 
 
 def test_search_index_text() -> None:

@@ -202,7 +202,7 @@ github-release-watch/
 | `scheduler_enabled` | true | 关闭后不主动调度，手动检查仍可用 |
 | `scheduler_poll_seconds` | 5 | 2–60；调度循环轮询间隔 |
 | `fetch_concurrency` | 2 | 1–8；全局抓取并发 |
-| `llm_concurrency` | 2 | 1–8；全局 LLM 审核并发 |
+| `llm_concurrency` | 3 | 1–8；全局 LLM 审核并发（设置页「LLM 审核」分组） |
 | `job_lease_seconds` | 600 | 60–3600；任务租约，过期 running 任务重启后回收 |
 | `job_max_attempts` | 3 | 1–10；失败任务重试次数 |
 | `version_refetch_max_attempts` | 2 | 0–10；正文缺失版本自动重新获取的最大轮数，0 表示不自动重试；耗尽后转入失败待审队列交人工处理 |
@@ -215,6 +215,7 @@ github-release-watch/
 | `github_oauth_client_secret` | 空（加密） | GitHub OAuth App Client Secret，只写，不返回 |
 | `github_oauth_scopes` | `read:user` | 授权 scope；需私有仓库可改为 `read:user repo` 后重连 |
 | `github_request_timeout_seconds` | 20 | 5–120 |
+| `github_request_interval_seconds` | 1.0 | 0–10；两次 GitHub 出站请求之间的最小间隔，0 表示不限制；用于降低连续快速请求触发风控的风险 |
 | `github_request_retries` | 2 | 0–5；网络/5xx 重试次数（429 遵循 Retry-After，不无限重试） |
 | `github_proxy` | 空（敏感） | GitHub/Atom/git 抓取代理，如 `http://192.168.4.5:7897` |
 | `public_base_url` | 空（敏感） | 对外访问地址，用于 OAuth 回调和 Secure Cookie 判断 |
@@ -329,6 +330,8 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - 以次版本号独立于展示；每个启用仓库维护 `next_check_at`，到点入队 `fetch_repo`。
 - 调度循环每 `scheduler_poll_seconds` 秒运行：回收过期租约的 running 任务、按 `next_check_at` 入队、按当前 `fetch_concurrency` 与 `llm_concurrency` 领取任务并发执行。并发/轮询/租约/重试配置每次读取设置，修改即时生效。
+- **优雅停止/升级**：SIGTERM 后调度器停止领取新任务，短暂等待在途任务；仍未完成的 running 任务立即回队（`queued`、清除租约、不计入失败重试次数），容器替换后新进程继续执行。`deploy/docker-compose.yml` 设置 `stop_grace_period: 30s`，应用入口 `timeout_graceful_shutdown=10`。
+- **启动回收**：应用启动时立即回收上次进程遗留的 running 任务（单进程部署，不可能还有任务在执行），同样重新排队而不等待租约过期；强杀场景也由该路径兜底。
 - 新仓库创建后 `next_check_at` 设为当前时间附近，首次抓取按 `baseline_entries`（仓库覆盖或全局默认）把**最近发布**的版本入库并标记 `is_baseline`（优先有发布时间的版本，避免旧版本号规则重置后选中远古 tag）；之后的抓取把缺失版本入库。
 - 版本号规则重置兼容：仓库已有带发布时间的版本时，增量发现以发布时间为主（发布时间更新的版本即使语义版本更小也入库；无发布时间的旧 tag 不再参与增量发现），避免旧 `0.22.x` 压过当前 `v0.8.x`；`last_version`、`latest_release` 与版本时间线均按发布时间优先、无发布时间条目置后。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。

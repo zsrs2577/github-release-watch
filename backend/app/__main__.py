@@ -26,6 +26,8 @@ def main() -> None:
         log_level=log_level,
         proxy_headers=False,
         access_log=False,
+        # 关闭时先等待在途 HTTP 请求，再由 lifespan 停止调度器并把未完成任务回队。
+        timeout_graceful_shutdown=10,
     )
 
 
