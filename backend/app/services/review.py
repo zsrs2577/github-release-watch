@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -12,6 +13,7 @@ from ..core.errors import AppError
 from ..core.logging import get_logger
 from ..core.timeutil import utcnow
 from ..db.models import Audit, Job, Release
+from ..schemas.audit import body_has_substantive_changes
 from . import jobs, llm, search, settings as settings_service
 
 logger = get_logger("review")
@@ -91,6 +93,15 @@ def maybe_auto_approve_draft(
     if not (release.raw_body or "").strip():
         # 空白版本没有可核对的原文，禁止自动通过；即使历史上残留了高置信度草稿也一样。
         return False
+    try:
+        draft = json.loads(audit.draft_json or "{}")
+    except ValueError:
+        draft = {}
+    if isinstance(draft, dict) and not (draft.get("items") or []):
+        # 模型说「无可见变更」但原文明显有多条功能/修复描述时，禁止自动通过，
+        # 避免把旧提示词或长文本导致的误判静默定性。
+        if body_has_substantive_changes(release.raw_body or ""):
+            return False
     effective = values if values is not None else settings_service.get_effective_values(db)
     if not _auto_approve_eligible(audit, effective):
         return False

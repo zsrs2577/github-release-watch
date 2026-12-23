@@ -1,7 +1,8 @@
-"""LLM 审核输出 schema（audit_v3：置信度衡量审核结果对原文的忠实度）。"""
+"""LLM 审核输出 schema（audit_v4：置信度衡量审核结果对原文的忠实度，并检测误判与截断）。"""
 
 from __future__ import annotations
 
+import html
 import json
 import re
 from typing import Any, Literal
@@ -11,6 +12,56 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_valida
 from ..core.logging import REDACTOR
 
 ALLOWED_CATEGORIES = ("功能", "修复", "性能", "安全", "其他")
+
+_HTML_TAG_RE = re.compile(r"<[^>]+>")
+_BULLET_LINE_RE = re.compile(r"^\s*(?:[-*+]|\d+[.)])\s+(.+)$")
+_MD_LINK_RE = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+_URL_RE = re.compile(r"https?://\S+")
+_MENTION_RE = re.compile(r"@[A-Za-z0-9_][A-Za-z0-9_.-]*")
+_MARKDOWN_NOISE_RE = re.compile(r"[`*_~#>\[\]]+")
+_CHANGE_SIGNAL_RE = re.compile(
+    r"新增|支持|修复|优化|改进|提升|调整|移除|删除|改为|修正|解决|增加|更新|允许|禁止|避免|降低|提高"
+    r"|fix|add|support|improv|updat|chang|remov|allow|introduc|migrat|upgrad|avoid|prevent|resolv",
+    re.IGNORECASE,
+)
+_ATTRIBUTION_PREFIX_RE = re.compile(r"^(?:by|from|由|感谢)\s+", re.IGNORECASE)
+
+
+def _meaningful_bullets(body: str) -> list[str]:
+    """提取去掉 HTML、链接、@用户名和 Markdown 标记后仍有实质内容的列表项。"""
+
+    text = html.unescape(body or "")
+    text = _HTML_TAG_RE.sub("\n", text)
+    items: list[str] = []
+    for raw in text.splitlines():
+        match = _BULLET_LINE_RE.match(raw.strip())
+        if match is None:
+            continue
+        line = _MD_LINK_RE.sub(r"\1", match.group(1))
+        line = _MENTION_RE.sub(" ", line)
+        line = _URL_RE.sub(" ", line)
+        line = _MARKDOWN_NOISE_RE.sub(" ", line)
+        line = _ATTRIBUTION_PREFIX_RE.sub("", line)
+        line = " ".join(line.split())
+        if len(line) >= 12 and _CHANGE_SIGNAL_RE.search(line):
+            items.append(line)
+    return items
+
+
+def body_has_substantive_changes(body: str) -> bool:
+    """判断原文是否明显包含多条用户可见变更；用于识别模型「无可见变更」误判。"""
+
+    items = _meaningful_bullets(body)
+    if len(items) >= 5 and sum(len(item) for item in items) >= 200:
+        return True
+    # 没有列表结构但原文很长、包含多处变更动词时同样视为实质性内容
+    text = html.unescape(body or "")
+    text = _HTML_TAG_RE.sub("\n", text)
+    text = _MENTION_RE.sub(" ", text)
+    text = _URL_RE.sub(" ", text)
+    text = _MARKDOWN_NOISE_RE.sub(" ", text)
+    compact = " ".join(text.split())
+    return len(compact) >= 600 and len(_CHANGE_SIGNAL_RE.findall(compact)) >= 4
 
 
 def _redact(value: Any, limit: int = 250) -> str:

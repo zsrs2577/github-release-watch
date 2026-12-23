@@ -11,7 +11,7 @@ import httpx
 import pytest
 
 from app.core.timeutil import utcnow
-from app.db.models import Audit, Job, LlmCall, Release, Repo, Setting
+from app.db.models import Audit, Job, LlmCache, LlmCall, Release, Repo, Setting
 from app.services import jobs as jobs_service
 from app.services import llm as llm_service
 from conftest import auth_headers, create_repo, login, seed_release
@@ -181,7 +181,7 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
     with client.app.state.runtime.session() as db:
         audit = db.query(Audit).filter(Audit.release_id == vid).first()
         assert audit.status == "draft"
-        assert audit.prompt_version == "audit_v3"
+        assert audit.prompt_version == "audit_v4"
         assert audit.model == "mock-model"
         assert audit.confidence == "high"
         assert audit.high_risk is False
@@ -204,7 +204,7 @@ def test_audit_success_draft_md_and_request_shape(app_factory) -> None:
         assert len(calls) == 1
         assert calls[0].purpose == "audit"
         assert calls[0].release_id == vid
-        assert calls[0].prompt_version == "audit_v3"
+        assert calls[0].prompt_version == "audit_v4"
         assert calls[0].status == "success"
         assert calls[0].prompt_tokens == 120
         assert calls[0].completion_tokens == 30
@@ -746,7 +746,9 @@ def test_audit_truncates_long_body(app_factory) -> None:
     user_prompt = mock.calls[0]["messages"][1]["content"]
     assert "BEGIN-MARKER-" in user_prompt
     assert "END-MARKER" not in user_prompt
-    assert "原文过长已截断" in user_prompt
+    assert "原文过长，已截断" in user_prompt
+    # 截断时明确告知模型不得据此判定「无可见变更」
+    assert "不得因为“内容可能不完整”" in user_prompt
     # 原始 raw_body 不被裁剪
     detail = client.get(f"/api/versions/{vid}").json()
     assert "END-MARKER" in detail["raw_body"]
@@ -808,3 +810,97 @@ def test_audit_reexisting_audit_reset_on_success(app_factory) -> None:
         assert audit.final_md is None
         assert audit.reviewed_at is None
         assert "- **修复**：重新生成结果" in audit.draft_md
+
+
+def _changelog_body(count: int = 8) -> str:
+    lines = ["<h3 id=\"cn\">新增功能</h3>", ""]
+    for index in range(count):
+        lines.append(
+            f"- 支持第 {index + 1} 项用户可见功能，改善相关操作行为并修复边界问题。 @user{index}"
+        )
+    return "\n".join(lines)
+
+
+def test_audit_no_visible_changes_misjudgment_retries(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            _result(no_changes=True, items=[]),
+            _result(items=[{"category": "功能", "text_zh": "支持新的用户可见功能"}]),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings, raw_body=_changelog_body())
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    correction = mock.calls[1]["messages"][-1]["content"]
+    assert "@用户名" in correction and "no_user_visible_changes" in correction
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        payload = json.loads(audit.draft_json)
+        assert payload["no_user_visible_changes"] is False
+        assert payload["items"][0]["text_zh"] == "支持新的用户可见功能"
+        assert audit.prompt_version == "audit_v4"
+        assert audit.confidence == "high"
+
+
+def test_audit_no_visible_changes_persistent_downgrades_and_blocks_auto_approve(app_factory) -> None:
+    mock = LlmMock(
+        responses=[
+            _result(no_changes=True, items=[]),
+            _result(no_changes=True, items=[]),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    headers, _rid, vid = _setup(client, settings, raw_body=_changelog_body())
+    client.put(
+        "/api/settings",
+        headers=headers,
+        json={"review_auto_approve_enabled": True, "review_auto_approve_min_confidence": "high"},
+    )
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        payload = json.loads(audit.draft_json)
+        assert payload["no_user_visible_changes"] is True
+        assert audit.confidence == "low"
+        assert audit.status == "draft"
+        assert "禁止自动通过" in payload["notes"]
+        assert db.query(LlmCache).count() == 0
+
+
+def test_audit_truncated_output_retries_with_condensed_instruction(app_factory) -> None:
+    truncated = httpx.Response(
+        200,
+        json={
+            "model": "mock-model",
+            "choices": [
+                {
+                    "message": {
+                        "role": "assistant",
+                        "content": '{"summary":"很长","items":[{"category":"功能","text_zh":"未闭合',
+                    },
+                    "finish_reason": "length",
+                }
+            ],
+            "usage": {"prompt_tokens": 100, "completion_tokens": 4096, "total_tokens": 4196},
+        },
+    )
+    mock = LlmMock(
+        responses=[
+            truncated,
+            _ok_response(_result(items=[{"category": "功能", "text_zh": "精简后的核心变更"}])),
+        ]
+    )
+    client, settings = app_factory(llm_transport=httpx.MockTransport(mock.handler))
+    _headers, _rid, vid = _setup(client, settings, raw_body=_changelog_body(count=30))
+    _enqueue_and_tick(client, vid)
+    assert len(mock.calls) == 2
+    hint = mock.calls[1]["messages"][-1]["content"]
+    assert "max_tokens" in hint and "items 最多 12 条" in hint
+    with client.app.state.runtime.session() as db:
+        audit = db.query(Audit).filter(Audit.release_id == vid).first()
+        payload = json.loads(audit.draft_json)
+        assert payload["items"][0]["text_zh"] == "精简后的核心变更"
+        assert audit.status == "draft"
+        assert audit.error is None

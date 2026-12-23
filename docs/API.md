@@ -85,7 +85,7 @@
     "llm_temperature": 0.2,
     "llm_timeout_seconds": 120,
     "llm_max_output_tokens": 4096,
-    "llm_max_input_chars": 40000,
+    "llm_max_input_chars": 80000,
     "llm_retries": 3,
     "llm_auto_audit": true,
     "llm_daily_token_budget": 0,
@@ -447,7 +447,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
   "audit": {
     "id": 3,
     "status": "draft",
-    "prompt_version": "audit_v3",
+    "prompt_version": "audit_v4",
     "model": "deepseek-chat",
     "draft_json": {"summary": "这个版本的核心概要……", "no_user_visible_changes": false, "confidence": "high", "risk": {"breaking": false, "security": false, "major": false}, "items": []},
     "draft_md": "## v1.2.0 · 2026-12-16\n\n- **功能**：...",
@@ -467,7 +467,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 }
 ```
 
-`audit.draft_json.summary` 是审核时一并生成的版本概要（2～4 句中文），版本详情页在「结构化审核结果」上方展示；历史审核缺失概要时，可用 `python -m app.cli summarize-audits` 补生成。
+`audit.draft_json.summary` 是审核时一并生成的版本概要（2～4 句中文），版本详情页在「结构化审核结果」上方展示；历史审核缺失概要时，可用 `python -m app.cli summarize-audits` 补生成；`python -m app.cli reaudit-suspicious [--apply]` 可列出/重新入队「模型判定无可见变更但原文含多条变更」的疑似误判记录。
 
 `audit` 可为 `null`。
 

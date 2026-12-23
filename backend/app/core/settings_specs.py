@@ -84,7 +84,7 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("llm_temperature", "float", 0.2, minimum=0, maximum=2),
     _spec("llm_timeout_seconds", "int", 120, minimum=10, maximum=600),
     _spec("llm_max_output_tokens", "int", 4096, minimum=256, maximum=32768),
-    _spec("llm_max_input_chars", "int", 40000, minimum=1000, maximum=200000),
+    _spec("llm_max_input_chars", "int", 80000, minimum=1000, maximum=200000),
     _spec("llm_retries", "int", 3, minimum=0, maximum=10),
     _spec("llm_auto_audit", "bool", True),
     _spec("llm_daily_token_budget", "int", 0, minimum=0, maximum=10**12),

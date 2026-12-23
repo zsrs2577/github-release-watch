@@ -18,7 +18,7 @@ from ..core.logging import REDACTOR, get_logger
 from ..core.settings_specs import SETTING_SPECS
 from ..core.timeutil import local_date_str, to_iso, utcnow
 from ..db.models import Audit, Job, LlmCache, LlmCall, Release, Repo
-from ..prompts.audit_v3 import (
+from ..prompts.audit_v4 import (
     PROMPT_VERSION,
     SCHEMA_VERSION,
     SUMMARY_PROMPT_VERSION,
@@ -39,6 +39,7 @@ from ..prompts.packages_v1 import (
 )
 from ..schemas.audit import (
     AuditResult,
+    body_has_substantive_changes,
     extract_json_object,
     parse_audit_result,
     parse_cached_result,
@@ -125,6 +126,7 @@ class LLMResponse:
     cost_usd: float
     latency_ms: int
     model: str
+    finish_reason: str | None = None
 
 
 def _sanitize(value: Any, limit: int = 300) -> str:
@@ -381,6 +383,7 @@ def chat_completion(
             try:
                 data = response.json()
                 content = data["choices"][0]["message"]["content"]
+                finish_reason = data["choices"][0].get("finish_reason")
             except (ValueError, KeyError, IndexError, TypeError) as exc:
                 last_error = "LLM 响应格式异常（缺少 choices[0].message.content）"
                 _log_call(
@@ -449,6 +452,7 @@ def chat_completion(
                 cost_usd=cost,
                 latency_ms=duration_ms,
                 model=str(data.get("model") or cfg.model),
+                finish_reason=str(finish_reason) if finish_reason else None,
             )
     raise LLMUpstreamError(last_error)
 
@@ -456,7 +460,32 @@ def chat_completion(
 def truncate_body(body: str, max_chars: int) -> str:
     if len(body) <= max_chars:
         return body
-    return body[:max_chars] + "\n\n…（原文过长已截断）"
+    # 按行截断，避免把最后一条变更说明从中间切断；同时在提示中说明剩余条数，
+    # 让模型知道这是不完整原文，而不是“原文就这样”。
+    head = body[:max_chars]
+    cut = head.rfind("\n")
+    if cut > max_chars * 0.6:
+        head = head[:cut]
+        consumed = cut
+    else:
+        consumed = max_chars
+    remaining_lines = len(body[consumed:].strip().splitlines())
+    return (
+        f"{head}\n\n…（原文过长，已截断；仍有约 {remaining_lines} 行未展示。"
+        "请只整理以上已展示的内容，不要据此推断该版本没有其他变更）"
+    )
+
+
+TRUNCATION_MARKER = "…（原文过长，已截断"
+
+
+def _looks_truncated_json(content: str) -> bool:
+    """粗略判断模型输出是否在 JSON 中途被截断（花括号/方括号未闭合）。"""
+
+    text = (content or "").strip()
+    if not text:
+        return False
+    return text.count("{") > text.count("}") or text.count("[") > text.count("]")
 
 
 def audit_cache_key(cfg: LLMConfig, body: str) -> str:
@@ -592,7 +621,9 @@ def audit_release(
     if not cfg.configured:
         raise LLMNotConfigured("LLM 未配置完整")
     raw_body = body_override if body_override is not None else (release.raw_body or "")
+    body_truncated = len(raw_body) > cfg.max_input_chars
     body = truncate_body(raw_body, cfg.max_input_chars)
+    body_suspect = body_has_substantive_changes(body)
     tz_name = str(settings_service.get_setting(db, "timezone"))
     date_str = local_date_str(release.published_at, tz_name, fallback=release.fetched_at) or ""
     repo_full_name = f"{repo.owner}/{repo.repo}" if repo is not None else ""
@@ -606,31 +637,34 @@ def audit_release(
             db.delete(cached)
             db.flush()
         else:
-            _log_call(
-                db,
-                purpose="audit",
-                release_id=release.id,
-                model=cfg.model,
-                prompt_version=PROMPT_VERSION,
-                prompt_tokens=0,
-                completion_tokens=0,
-                cost_usd=0.0,
-                duration_ms=0,
-                status="cached",
-                error=None,
-            )
-            _apply_result(
-                db,
-                audit,
-                cached_result,
-                release=release,
-                model=cfg.model,
-                tokens_in=0,
-                tokens_out=0,
-                cost_usd=0.0,
-                date_str=date_str,
-            )
-            return cached_result
+            if body_suspect and cached_result.no_user_visible_changes:
+                logger.warning("版本 %s 命中「无可见变更」的疑似误判缓存，忽略缓存并重新审核", release.version)
+            else:
+                _log_call(
+                    db,
+                    purpose="audit",
+                    release_id=release.id,
+                    model=cfg.model,
+                    prompt_version=PROMPT_VERSION,
+                    prompt_tokens=0,
+                    completion_tokens=0,
+                    cost_usd=0.0,
+                    duration_ms=0,
+                    status="cached",
+                    error=None,
+                )
+                _apply_result(
+                    db,
+                    audit,
+                    cached_result,
+                    release=release,
+                    model=cfg.model,
+                    tokens_in=0,
+                    tokens_out=0,
+                    cost_usd=0.0,
+                    date_str=date_str,
+                )
+                return cached_result
 
     messages = [
         {"role": "system", "content": SYSTEM_PROMPT},
@@ -642,6 +676,7 @@ def audit_release(
                 published_at=to_iso(release.published_at),
                 is_prerelease=bool(release.is_prerelease),
                 body=body,
+                truncated=body_truncated,
             ),
         },
     ]
@@ -650,7 +685,10 @@ def audit_release(
     total_cost = 0.0
     result: AuditResult | None = None
     last_validation_error = ""
-    for validation_attempt in range(2):
+    validation_attempt = 0
+    corrective_retry_done = False
+    truncation_retry_done = False
+    while True:
         response = chat_completion(
             db,
             runtime,
@@ -664,12 +702,35 @@ def audit_release(
         total_in += response.prompt_tokens
         total_out += response.completion_tokens
         total_cost += response.cost_usd
+        if response.finish_reason == "length":
+            last_validation_error = "模型输出达到 max_tokens 上限被截断"
+            logger.warning("版本 %s 审核输出被截断（finish_reason=length）", release.version)
+            if not truncation_retry_done:
+                truncation_retry_done = True
+                messages = messages + [
+                    {"role": "assistant", "content": response.content[:4000]},
+                    {"role": "user", "content": _truncation_retry_hint()},
+                ]
+                continue
+            raise AuditValidationError(f"LLM 输出校验失败：{last_validation_error}") from None
         try:
-            result = parse_audit_result(response.content)
+            candidate = parse_audit_result(response.content)
         except ValueError as exc:
             last_validation_error = _sanitize(exc, 220)
             logger.warning("版本 %s 审核输出校验失败（第 %d 次）：%s", release.version, validation_attempt + 1, last_validation_error)
+            if _looks_truncated_json(response.content):
+                if not truncation_retry_done:
+                    truncation_retry_done = True
+                    messages = messages + [
+                        {"role": "assistant", "content": response.content[:4000]},
+                        {"role": "user", "content": _truncation_retry_hint()},
+                    ]
+                    continue
+                raise AuditValidationError(
+                    "LLM 输出校验失败：模型输出 JSON 疑似被截断（请降低条目数量或提高 max output tokens）"
+                ) from None
             if validation_attempt == 0:
+                validation_attempt += 1
                 messages = messages + [
                     {"role": "assistant", "content": response.content[:4000]},
                     {
@@ -683,16 +744,47 @@ def audit_release(
                 continue
             total_cost = round(total_cost, 8)
             raise AuditValidationError(f"LLM 输出校验失败：{last_validation_error}") from None
+        result = candidate
+        if body_suspect and candidate.no_user_visible_changes and not corrective_retry_done:
+            corrective_retry_done = True
+            validation_attempt += 1
+            logger.warning(
+                "版本 %s 原文含多条变更，但模型判定无可见变更；追加纠正提示重试", release.version
+            )
+            messages = messages + [
+                {"role": "assistant", "content": response.content[:4000]},
+                {
+                    "role": "user",
+                    "content": (
+                        "上一次输出把原文判定为「无用户可见变更」，但原文包含多条带具体变更描述的列表项。"
+                        "这通常是因为条目末尾带有 @用户名 或链接：@用户名/致谢只是贡献者标记，"
+                        "只能删除标记本身，必须保留该条目的功能/修复/行为描述。"
+                        "请逐条整理这些变更，输出非空 items 与正常 summary；"
+                        "只有原文确实没有任何功能/行为/修复/性能/安全/兼容性变化时，"
+                        "才允许 no_user_visible_changes=true。"
+                    ),
+                },
+            ]
+            continue
         break
     assert result is not None
+    if body_suspect and result.no_user_visible_changes:
+        note = (
+            "原文包含多条带具体描述的变更条目，但模型仍判定无明显用户可见变更；"
+            "已降级置信度并禁止自动通过，请人工复核。"
+        )
+        result.confidence = "low"
+        result.notes = f"{result.notes.strip()} {note}".strip()
+        logger.warning("版本 %s 纠正重试后仍判定无可见变更，降级置信度并禁止自动通过", release.version)
     total_cost = round(total_cost, 8)
-    cache_row = db.get(LlmCache, cache_key)
-    encoded = json.dumps(result.model_dump(), ensure_ascii=False)
-    if cache_row is None:
-        db.add(LlmCache(key=cache_key, response_json=encoded, created_at=utcnow()))
-    else:
-        cache_row.response_json = encoded
-        cache_row.created_at = utcnow()
+    if not (body_suspect and result.no_user_visible_changes):
+        cache_row = db.get(LlmCache, cache_key)
+        encoded = json.dumps(result.model_dump(), ensure_ascii=False)
+        if cache_row is None:
+            db.add(LlmCache(key=cache_key, response_json=encoded, created_at=utcnow()))
+        else:
+            cache_row.response_json = encoded
+            cache_row.created_at = utcnow()
     _apply_result(
         db,
         audit,
@@ -705,6 +797,15 @@ def audit_release(
         date_str=date_str,
     )
     return result
+
+
+def _truncation_retry_hint() -> str:
+    return (
+        "上一次输出因达到 max_tokens 被截断，JSON 不完整。请显著精简结果："
+        "items 最多 12 条，合并同类项；每条 text_zh 不超过 50 个汉字；"
+        "evidence 全部省略；notes 不超过 100 个字符。"
+        "优先保留最重要的用户可见变更，不要逐条罗列；请只输出完整的 JSON 对象。"
+    )
 
 
 def test_connection(db: Session, runtime: Any, overrides: dict[str, Any] | None = None) -> dict[str, Any]:

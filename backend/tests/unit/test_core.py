@@ -24,6 +24,7 @@ from app.db.engine import create_engine_for
 from app.db.migrations import apply_migrations, current_version, latest_version
 from app.schemas.audit import (
     AuditResult,
+    body_has_substantive_changes,
     extract_json_object,
     parse_audit_result,
     parse_cached_result,
@@ -546,3 +547,13 @@ def test_commit_source_detection_for_empty_release_notes() -> None:
         )
         is None
     )
+
+
+def test_body_has_substantive_changes() -> None:
+    body = "\n".join(
+        f"- 支持第 {index} 项用户可见功能，改善相关行为并修复边界问题。 @user{index}"
+        for index in range(8)
+    )
+    assert body_has_substantive_changes(body) is True
+    assert body_has_substantive_changes("Full Changelog: https://github.com/acme/app/commits/v1.0.0") is False
+    assert body_has_substantive_changes("- 安装：下载并运行安装包。 @a\n- 感谢所有贡献者。 @b") is False
