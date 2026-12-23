@@ -1472,6 +1472,12 @@ button {
   box-shadow: var(--shadow-card);
 }
 
+.selection-hint {
+  margin-left: 6px;
+  color: var(--color-text-muted);
+  opacity: 0.85;
+}
+
 .batch-actions {
   display: flex;
   flex-wrap: wrap;
@@ -1525,7 +1531,9 @@ button {
 }
 
 .review-card-side {
+  display: flex;
   flex-shrink: 0;
+  gap: 6px;
 }
 
 .review-card-meta {
