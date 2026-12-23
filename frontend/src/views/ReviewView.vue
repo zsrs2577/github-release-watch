@@ -16,7 +16,7 @@ import PageHeader from '../components/PageHeader.vue'
 import AuditStatusTag from '../components/AuditStatusTag.vue'
 import ConfidenceTag from '../components/ConfidenceTag.vue'
 import RiskTags from '../components/RiskTags.vue'
-import { reposApi, reviewsApi } from '../api/endpoints'
+import { reposApi, reviewsApi, versionsApi } from '../api/endpoints'
 import type {
   BulkAction,
   BulkResultItem,
@@ -27,6 +27,7 @@ import type {
 import { confirmAction, errorText, notifyError, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatDateTime, markdownToPlainText } from '../utils/format'
 import { bulkErrorLabel, reviewFilterOptions } from '../utils/labels'
+import { resolveCheckboxSelection } from '../utils/selection'
 
 const route = useRoute()
 const router = useRouter()
@@ -45,14 +46,18 @@ const qInput = ref(resolveInitialQ())
 const appliedQ = ref(resolveInitialQ())
 
 const selectedIds = ref<number[]>([])
+/** 区间选择的锚点：最近一次普通/Ctrl 点击的条目。 */
+const selectionAnchor = ref<number | null>(null)
 const batchRunning = ref<BulkAction | null>(null)
 const batchFailures = ref<{ action: string; items: BulkResultItem[] } | null>(null)
+const quickApproving = ref<number | null>(null)
 
 const rejectModalVisible = ref(false)
 const rejectNote = ref('')
 const rejectSubmitting = ref(false)
 
 const selectedSet = computed(() => new Set(selectedIds.value))
+const orderedIds = computed(() => items.value.map((item) => item.release_id))
 const allChecked = computed(
   () => items.value.length > 0 && items.value.every((item) => selectedSet.value.has(item.release_id)),
 )
@@ -65,6 +70,11 @@ const repoOptions = computed(() => [
   { label: '全部仓库', value: 0 },
   ...repos.value.map((repo) => ({ label: repo.name, value: repo.id })),
 ])
+
+function clearSelection(): void {
+  selectedIds.value = []
+  selectionAnchor.value = null
+}
 
 function resolveInitialStatus(): ReviewFilterStatus {
   const raw = route.query.status
@@ -137,6 +147,9 @@ async function load(silent = false): Promise<void> {
     items.value = response.items
     total.value = response.total
     selectedIds.value = selectedIds.value.filter((id) => response.items.some((item) => item.release_id === id))
+    if (selectionAnchor.value !== null && !orderedIds.value.includes(selectionAnchor.value)) {
+      selectionAnchor.value = null
+    }
     if (response.items.length === 0 && page.value > 1 && response.total > 0) {
       page.value = Math.max(1, Math.ceil(response.total / pageSize.value))
       await load(true)
@@ -152,7 +165,7 @@ async function load(silent = false): Promise<void> {
 function applyFilters(): void {
   appliedQ.value = qInput.value.trim()
   page.value = 1
-  selectedIds.value = []
+  clearSelection()
   batchFailures.value = null
   syncQuery()
   void load()
@@ -163,7 +176,7 @@ function clearSearch(): void {
   qInput.value = ''
   appliedQ.value = ''
   page.value = 1
-  selectedIds.value = []
+  clearSelection()
   syncQuery()
   void load()
 }
@@ -171,7 +184,7 @@ function clearSearch(): void {
 function handleStatusChange(value: ReviewFilterStatus): void {
   statusFilter.value = value
   page.value = 1
-  selectedIds.value = []
+  clearSelection()
   batchFailures.value = null
   syncQuery()
   void load()
@@ -180,7 +193,7 @@ function handleStatusChange(value: ReviewFilterStatus): void {
 function handleRepoChange(value: number): void {
   repoFilter.value = value
   page.value = 1
-  selectedIds.value = []
+  clearSelection()
   batchFailures.value = null
   syncQuery()
   void load()
@@ -188,7 +201,7 @@ function handleRepoChange(value: number): void {
 
 function handlePageChange(nextPage: number): void {
   page.value = nextPage
-  selectedIds.value = []
+  clearSelection()
   syncQuery()
   void load()
 }
@@ -196,17 +209,21 @@ function handlePageChange(nextPage: number): void {
 function handlePageSizeChange(nextSize: number): void {
   pageSize.value = nextSize
   page.value = 1
-  selectedIds.value = []
+  clearSelection()
   syncQuery()
   void load()
 }
 
-function toggleItem(releaseId: number, checked: boolean): void {
-  if (checked) {
-    if (!selectedSet.value.has(releaseId)) selectedIds.value = [...selectedIds.value, releaseId]
-  } else {
-    selectedIds.value = selectedIds.value.filter((id) => id !== releaseId)
-  }
+function toggleItem(releaseId: number, event?: MouseEvent | KeyboardEvent): void {
+  const next = resolveCheckboxSelection(
+    selectedIds.value,
+    selectionAnchor.value,
+    releaseId,
+    orderedIds.value,
+    { ctrl: Boolean(event?.ctrlKey || event?.metaKey), shift: Boolean(event?.shiftKey) },
+  )
+  selectedIds.value = next.selected
+  selectionAnchor.value = next.anchor
 }
 
 function toggleAll(checked: boolean): void {
@@ -214,9 +231,60 @@ function toggleAll(checked: boolean): void {
     const merged = new Set(selectedIds.value)
     for (const item of items.value) merged.add(item.release_id)
     selectedIds.value = [...merged]
+    selectionAnchor.value = null
   } else {
     const pageIds = new Set(items.value.map((item) => item.release_id))
     selectedIds.value = selectedIds.value.filter((id) => !pageIds.has(id))
+    selectionAnchor.value = null
+  }
+}
+
+/** 快速通过：单条通过当前草稿/定稿；高风险版本需二次确认（与批量通过的安全规则一致）。 */
+function quickApproveDisabled(item: ReviewItem): boolean {
+  return quickApproveReason(item) !== ''
+}
+
+function quickApproveReason(item: ReviewItem): string {
+  const audit = item.audit
+  if (!audit) return '该版本还没有审核记录，无法快速通过'
+  if (audit.status === 'failed') return '审核失败，请先重新审核或进入详情处理'
+  if (audit.status !== 'draft') return '该版本已审核完成，无需再次通过'
+  if (!(item.final_md || item.draft_md || '').trim()) return '没有可用的草稿内容，无法快速通过'
+  return ''
+}
+
+async function quickApprove(item: ReviewItem): Promise<void> {
+  if (quickApproving.value !== null) return
+  const audit = item.audit
+  if (!audit || quickApproveDisabled(item)) {
+    notifyWarning(quickApproveReason(item) || '该版本暂时无法快速通过')
+    return
+  }
+  if (audit.high_risk) {
+    const confirmed = await confirmAction({
+      title: '快速通过高风险版本',
+      content: `版本 ${item.version} 被标记为高风险（破坏性变更 / 安全相关 / 重要变更），请确认已核对原文，是否直接通过？`,
+      positiveText: '确认通过',
+      negativeText: '取消',
+      type: 'warning',
+    })
+    if (!confirmed) return
+  }
+  quickApproving.value = item.release_id
+  try {
+    await versionsApi.approve(item.release_id)
+    selectedIds.value = selectedIds.value.filter((id) => id !== item.release_id)
+    if (selectionAnchor.value === item.release_id) selectionAnchor.value = null
+    notifySuccess(`${item.version} 已通过审核`)
+    await load(true)
+    if (items.value.length === 0 && page.value > 1 && total.value > 0) {
+      page.value = Math.max(1, Math.ceil(total.value / pageSize.value))
+      await load(true)
+    }
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    quickApproving.value = null
   }
 }
 
@@ -238,7 +306,7 @@ async function runBulk(action: BulkAction, note?: string): Promise<boolean> {
     })
     const successes = response.results.filter((result) => result.ok)
     const failures = response.results.filter((result) => !result.ok)
-    selectedIds.value = []
+    clearSelection()
     if (failures.length === 0) {
       notifySuccess(`${actionLabel}完成：成功处理 ${successes.length} 项`)
     } else {
@@ -370,7 +438,10 @@ onMounted(() => {
       >
         全选当前页
       </n-checkbox>
-      <span class="muted small">已选 {{ selectedIds.length }} 项 · 共 {{ total }} 条</span>
+      <span class="muted small">
+        已选 {{ selectedIds.length }} 项 · 共 {{ total }} 条
+        <span class="selection-hint">Ctrl 点击多选 · Shift 点击区间</span>
+      </span>
       <div class="batch-actions">
         <n-button
           size="small"
@@ -402,7 +473,7 @@ onMounted(() => {
         >
           批量重审
         </n-button>
-        <n-button v-if="selectedIds.length > 0" size="small" quaternary @click="selectedIds = []">
+        <n-button v-if="selectedIds.length > 0" size="small" quaternary @click="clearSelection">
           取消选择
         </n-button>
       </div>
@@ -461,7 +532,8 @@ onMounted(() => {
               <n-checkbox
                 :checked="selectedSet.has(item.release_id)"
                 :disabled="batchRunning !== null"
-                @update:checked="(checked: boolean) => toggleItem(item.release_id, checked)"
+                :aria-label="`选择 ${item.version}`"
+                @update:checked="(_checked, event) => toggleItem(item.release_id, event)"
               />
               <div class="review-card-title">
                 <router-link class="link-strong version-number" :to="{ name: 'version-detail', params: { id: item.release_id } }">
@@ -469,6 +541,18 @@ onMounted(() => {
                 </router-link>
                 <span class="muted">· {{ item.repo_name }}</span>
                 <audit-status-tag :status="item.audit?.status ?? null" />
+                <n-button
+                  size="tiny"
+                  type="success"
+                  secondary
+                  class="review-quick-approve"
+                  :loading="quickApproving === item.release_id"
+                  :disabled="quickApproving !== null || batchRunning !== null || quickApproveDisabled(item)"
+                  :title="quickApproveReason(item) || '立即通过当前草稿/定稿（高风险需确认）'"
+                  @click="quickApprove(item)"
+                >
+                  快速通过
+                </n-button>
                 <confidence-tag v-if="item.audit?.confidence" :confidence="item.audit.confidence" />
                 <risk-tags :flags="item.audit?.risk_flags" :high-risk="item.audit?.high_risk" />
               </div>
