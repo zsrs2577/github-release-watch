@@ -1,4 +1,5 @@
 import type {
+  AuditFailureCategory,
   AuditJobStatus,
   AuditLogResult,
   AuditStatus,
@@ -187,11 +188,38 @@ export const versionFilterOptions: { label: string; value: VersionFilterStatus }
 export const reviewFilterOptions: { label: string; value: ReviewFilterStatus }[] = [
   { label: '待审（草稿 + 失败）', value: 'pending' },
   { label: '草稿待审', value: 'draft' },
-  { label: '审核失败', value: 'failed' },
+  { label: '审核失败（全部）', value: 'failed' },
+  { label: '失败 · 正文缺失', value: 'failed_missing_body' },
+  { label: '失败 · LLM 请求/配置异常', value: 'failed_upstream' },
+  { label: '失败 · 其他原因', value: 'failed_other' },
   { label: '已通过', value: 'approved' },
   { label: '已驳回', value: 'rejected' },
   { label: '全部', value: 'all' },
 ]
+
+export const auditFailureCategoryLabels: Record<AuditFailureCategory, string> = {
+  missing_body: '正文缺失',
+  upstream: 'LLM 请求/配置异常',
+  other: '其他审核失败',
+}
+
+export const auditFailureCategoryTagTypes: Record<AuditFailureCategory, TagType> = {
+  missing_body: 'warning',
+  upstream: 'error',
+  other: 'default',
+}
+
+export function auditFailureCategoryLabel(
+  category: AuditFailureCategory | null | undefined,
+): string {
+  return category ? (auditFailureCategoryLabels[category] ?? category) : ''
+}
+
+export function auditFailureCategoryTagType(
+  category: AuditFailureCategory | null | undefined,
+): TagType {
+  return category ? (auditFailureCategoryTagTypes[category] ?? 'default') : 'default'
+}
 
 export const auditLogResultLabels: Record<AuditLogResult, string> = {
   success: '成功',

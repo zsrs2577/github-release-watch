@@ -1453,3 +1453,53 @@ def test_jobs_list_all_kinds_filters_and_detail(client, settings) -> None:
     assert pkg_detail["repo_name"] == repo["name"]
     assert pkg_detail["payload"] == {"release_id": release_id, "trigger": "auto"}
     assert client.get("/api/jobs/999999", headers=headers).status_code == 404
+
+
+def test_review_failure_categories_filter_and_serialize(app_factory) -> None:
+    from app.db.models import Audit as AuditModel
+
+    client, settings = app_factory()
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+
+    missing = seed_release(client, rid, "v1.0.0", raw_body="", audit_status="failed", body_source="none")
+    upstream = seed_release(client, rid, "v1.1.0", audit_status="failed")
+    other = seed_release(client, rid, "v1.2.0", audit_status="failed")
+    bodyless_upstream = seed_release(
+        client, rid, "v1.3.0", raw_body="", audit_status="failed", body_source="none"
+    )
+
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        for video, error in (
+            (missing, "正文为空：自动重新获取 2 次后仍无正文，请人工处理"),
+            (upstream, "LLM 上游错误 HTTP 502: DeepSeek: an empty reply"),
+            (other, "审核输出不符合内部规范，请人工确认"),
+            (bodyless_upstream, "LLM 请求超时: timed out"),
+        ):
+            audit = db.query(AuditModel).filter(AuditModel.release_id == video).first()
+            audit.error = error
+        db.flush()
+
+    def statuses(status: str) -> set[str]:
+        body = client.get("/api/reviews", headers=headers, params={"status": status, "page_size": 100}).json()
+        return {item["version"] for item in body["items"]}
+
+    assert statuses("failed_missing_body") == {"v1.0.0", "v1.3.0"}
+    assert statuses("failed_upstream") == {"v1.1.0"}
+    assert statuses("failed_other") == {"v1.2.0"}
+    assert statuses("failed") == {"v1.0.0", "v1.1.0", "v1.2.0", "v1.3.0"}
+
+    body = client.get("/api/reviews", headers=headers, params={"status": "failed", "page_size": 100}).json()
+    by_version = {item["version"]: item for item in body["items"]}
+    assert by_version["v1.0.0"]["audit"]["failure_category"] == "missing_body"
+    assert by_version["v1.1.0"]["audit"]["failure_category"] == "upstream"
+    assert by_version["v1.2.0"]["audit"]["failure_category"] == "other"
+    assert by_version["v1.3.0"]["audit"]["failure_category"] == "missing_body"
+
+    detail = client.get(f"/api/versions/{upstream}", headers=headers).json()
+    assert detail["audit"]["failure_category"] == "upstream"
+
+    rejected = client.get("/api/reviews", headers=headers, params={"status": "bogus"})
+    assert rejected.status_code == 422

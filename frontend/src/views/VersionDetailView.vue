@@ -25,7 +25,11 @@ import { auditJobsApi, versionsApi } from '../api/endpoints'
 import type { ApprovePayload, AuditJob, ReleaseDetail, RejectPayload } from '../api/types'
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess, notifyWarning } from '../utils/feedback'
 import { formatCost, formatDateTime, formatNumber } from '../utils/format'
-import { auditJobStatusLabels, bodySourceLabel } from '../utils/labels'
+import {
+  auditFailureCategoryLabel,
+  auditJobStatusLabels,
+  bodySourceLabel,
+} from '../utils/labels'
 import { goBackOr } from '../utils/navigation'
 
 const route = useRoute()
@@ -460,7 +464,13 @@ onMounted(() => {
           </div>
         </div>
 
-        <n-alert v-if="audit?.error" type="error" :bordered="false" class="mt-12" title="审核失败">
+        <n-alert
+          v-if="audit?.error"
+          type="error"
+          :bordered="false"
+          class="mt-12"
+          :title="audit.failure_category ? `审核失败 · ${auditFailureCategoryLabel(audit.failure_category)}` : '审核失败'"
+        >
           {{ audit.error }}
         </n-alert>
         <n-alert v-if="audit?.review_note" type="info" :bordered="false" class="mt-12" title="审核备注">
