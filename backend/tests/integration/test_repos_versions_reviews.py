@@ -886,6 +886,61 @@ def test_version_refetch_requires_elevate_and_resets_attempts(client, settings) 
     assert logs["total"] >= 1
 
 
+def test_reviews_bulk_refetch_resets_attempts_and_enqueues_backfill(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, name="RefetchRepo", url="https://github.com/acme/refetch")
+    rid = repo["id"]
+    first = seed_release(client, rid, "v1.0.0", raw_body="", body_source="tags", audit_status="failed")
+    second = seed_release(client, rid, "v1.1.0", raw_body="", body_source="tags", audit_status="failed")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        for release_id in (first, second):
+            release = db.get(Release, release_id)
+            release.refetch_attempts = 2
+            release.refetch_attempted_at = utcnow()
+        db.flush()
+    # 需要 elevate
+    expire_elevation(client)
+    denied = client.post(
+        "/api/reviews/bulk",
+        headers=headers,
+        json={"version_ids": [first], "action": "refetch"},
+    )
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "ELEVATE_REQUIRED"
+    _elevate(client, settings, headers)
+    response = client.post(
+        "/api/reviews/bulk",
+        headers=headers,
+        json={"version_ids": [first, second, 9999], "action": "refetch"},
+    )
+    assert response.status_code == 200, response.text
+    results = {item["version_id"]: item for item in response.json()["results"]}
+    # 同仓库多个版本复用同一个回填任务，不计为错误
+    assert results[first]["ok"] is True
+    assert results[second]["ok"] is True
+    assert results[first]["repo_id"] == rid
+    assert results[first]["enqueued"] is True
+    assert results[first]["reset_attempts"] >= 1
+    assert results[9999]["error"] == "NOT_FOUND"
+    with runtime.session() as db:
+        job = db.get(Job, results[first]["job_id"])
+        payload = json.loads(job.payload_json)
+        assert payload["trigger"] == "backfill"
+        assert payload["backfill"] is True
+        assert job.kind == "fetch_repo"
+        for release_id in (first, second):
+            release = db.get(Release, release_id)
+            assert release.refetch_attempts == 0
+            assert release.refetch_attempted_at is None
+    logs = client.get("/api/audit-log", params={"action": "version.refetch"}).json()
+    assert logs["total"] >= 2
+    bulk_logs = client.get("/api/audit-log", params={"action": "reviews.bulk"}).json()
+    detail = bulk_logs["items"][0]["detail"]
+    assert detail["action"] == "refetch"
+    assert rid in detail["repos"]
+
+
 # ---------------------------------------------------------------------------
 # 版本列表 / 详情 / 编辑
 # ---------------------------------------------------------------------------

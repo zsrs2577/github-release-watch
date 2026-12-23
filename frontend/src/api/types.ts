@@ -28,7 +28,7 @@ export interface AuditJob {
 export type RepoChannel = 'stable' | 'any'
 export type SourceStrategy = 'auto' | 'releases' | 'tags' | 'changelog'
 export type ProxyMode = 'inherit' | 'proxy' | 'direct'
-export type BulkAction = 'approve' | 'reject' | 'reaudit'
+export type BulkAction = 'approve' | 'reject' | 'reaudit' | 'refetch'
 export type CookieSecure = 'auto' | 'always' | 'never'
 export type AuditLogResult = 'success' | 'failure'
 
@@ -552,6 +552,10 @@ export interface BulkResultItem {
   ok: boolean
   status: string | null
   error: string | null
+  job_id?: number
+  enqueued?: boolean
+  repo_id?: number
+  reset_attempts?: number
 }
 
 export interface BulkResponse {

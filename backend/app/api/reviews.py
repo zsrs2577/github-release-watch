@@ -11,7 +11,7 @@ from ..db.models import Audit, Release, Repo
 from ..schemas.requests import BulkReviewRequest
 from ..schemas.serializers import review_item
 from ..services import audit as audit_service
-from ..services import review
+from ..services import fetcher, jobs, review
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -104,6 +104,7 @@ def bulk_review(
 ) -> dict:
     ip, prefix = audit_context(request)
     results: list[dict] = []
+    refetched_repos: set[int] = set()
     for version_id in payload.version_ids:
         entry = {"version_id": version_id, "ok": False, "status": None, "error": None}
         release = db.get(Release, version_id)
@@ -129,10 +130,38 @@ def bulk_review(
                 review.reject_audit(db, release, audit, payload.note)
                 entry["ok"] = True
                 entry["status"] = "rejected"
-            else:  # reaudit
+            elif payload.action == "reaudit":
                 review.enqueue_reaudit(db, runtime, release, audit)
                 entry["ok"] = True
                 entry["status"] = audit.status if audit is not None else None
+            else:  # refetch：重置该版本自动重试计数并入队仓库回填（与单条重新获取一致）
+                repo = db.get(Repo, release.repo_id)
+                if repo is None:
+                    raise AppError(404, "NOT_FOUND", "所属仓库不存在")
+                reset_attempts = fetcher.reset_refetch_attempts(db, repo.id, release_id=release.id)
+                job, created = jobs.enqueue_fetch(db, repo.id, "backfill", backfill=True)
+                entry["ok"] = True
+                entry["status"] = job.status
+                entry["job_id"] = job.id
+                entry["enqueued"] = bool(created)
+                entry["repo_id"] = repo.id
+                entry["reset_attempts"] = reset_attempts
+                refetched_repos.add(repo.id)
+                audit_service.audit_event(
+                    db,
+                    "version.refetch",
+                    result="success",
+                    target=release.version,
+                    detail={
+                        "job_id": job.id,
+                        "enqueued": bool(created),
+                        "repo_id": repo.id,
+                        "reset_attempts": reset_attempts,
+                        "bulk": True,
+                    },
+                    ip=ip,
+                    session_id=prefix,
+                )
         except AppError as exc:
             entry["error"] = exc.code
         results.append(entry)
@@ -147,6 +176,7 @@ def bulk_review(
             "version_ids": payload.version_ids,
             "ok_count": ok_count,
             "error_count": len(results) - ok_count,
+            **({"repos": sorted(refetched_repos)} if refetched_repos else {}),
         },
         ip=ip,
         session_id=prefix,
