@@ -86,7 +86,12 @@ def _repo_about(repo: Repo) -> dict[str, Any] | None:
 
 
 def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
-    """返回最新一个带已选安装包的版本；没有则返回 None。"""
+    """按平台/架构聚合全部已获取版本，各取最新一条安装包。
+
+    GitHub 项目不同平台的安装包可能分布在不同版本（例如 Windows 最新包在 v1，
+    Linux 最新包只在 v2），因此不能只看“最新一个有包的版本”。每个平台/架构从新到旧
+    扫描，命中即锁定；不同目标允许来自不同版本。结果按设置中的目标顺序排列。
+    """
 
     targets = _active_package_targets(db)
     rows = (
@@ -102,17 +107,52 @@ def _latest_packages(db: Session, repo_id: int) -> dict[str, Any] | None:
         .scalars()
         .all()
     )
+    selected: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    newest: Release | None = None
+    target_keys: list[tuple[str, str]] = []
+    for target in targets:
+        platform = str(target.get("platform") or "").strip().lower()
+        arch = str(target.get("arch") or "").strip().lower()
+        if platform and arch and (platform, arch) not in target_keys:
+            target_keys.append((platform, arch))
     for release in rows:
         packages = _display_packages(_json_list(release.packages_json), targets)
-        if packages:
-            return {
-                "release_id": release.id,
-                "version": release.version,
-                "published_at": to_iso(release.published_at),
-                "source_url": release.source_url,
-                "packages": packages,
-            }
-    return None
+        if not packages:
+            continue
+        if newest is None:
+            newest = release
+        grouped: dict[tuple[str, str], list[dict[str, Any]]] = {}
+        for package in packages:
+            platform = str(package.get("platform") or "").strip().lower()
+            arch = str(package.get("arch") or "").strip().lower()
+            grouped.setdefault((platform, arch), []).append(
+                {
+                    **package,
+                    "release_id": release.id,
+                    "version": release.version,
+                    "published_at": to_iso(release.published_at),
+                }
+            )
+        for key, items in grouped.items():
+            if key in selected:
+                continue
+            selected[key] = items
+        if target_keys and all(key in selected for key in target_keys):
+            break
+    if not selected or newest is None:
+        return None
+    ordered_keys = [key for key in target_keys if key in selected]
+    for key in selected:
+        if key not in ordered_keys:
+            ordered_keys.append(key)
+    packages = [item for key in ordered_keys for item in selected[key]]
+    return {
+        "release_id": newest.id,
+        "version": newest.version,
+        "published_at": to_iso(newest.published_at),
+        "source_url": newest.source_url,
+        "packages": packages,
+    }
 
 
 def _active_package_targets(db: Session) -> list[dict[str, Any]]:

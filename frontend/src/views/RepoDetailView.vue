@@ -461,22 +461,13 @@ onMounted(() => {
         </n-card>
 
         <n-card title="最新安装包" size="small" :bordered="true">
-          <template #header-extra>
-            <router-link
-              v-if="repo.latest_packages"
-              class="link small"
-              :to="{ name: 'version-detail', params: { id: repo.latest_packages.release_id } }"
-            >
-              {{ repo.latest_packages.version }} →
-            </router-link>
-          </template>
           <template v-if="repo.latest_packages">
             <div class="muted small mb-8">
-              来自最新一个有匹配安装包的版本 · {{ formatDateTime(repo.latest_packages.published_at) }}
+              按平台/架构分别取全部已获取版本中最新的一条；不同平台可能来自不同版本
             </div>
-            <PackageLinks :packages="repo.latest_packages.packages" />
+            <PackageLinks :packages="repo.latest_packages.packages" show-version />
           </template>
-          <div v-else class="muted small">最新版本没有匹配的安装包。</div>
+          <div v-else class="muted small">已获取的版本里没有匹配当前目标的安装包。</div>
         </n-card>
       </div>
 

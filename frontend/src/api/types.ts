@@ -402,6 +402,10 @@ export interface ReleasePackage {
   platform: PackagePlatform
   arch: PackageArch
   kind: PackageKind
+  /** 仓库级「最新安装包」聚合时，该安装包实际来自的版本。 */
+  release_id?: number
+  version?: string
+  published_at?: string | null
 }
 
 export interface LatestPackages {
