@@ -3,7 +3,7 @@ import { computed, ref, watch } from 'vue'
 import { NButton, NInputNumber, NModal } from 'naive-ui'
 
 /**
- * 长按上下移按钮 1 秒后弹出的「一次移动多位」面板。
+ * 长按上下移按钮（阈值由设置项 `repo_move_long_press_ms` 决定）后弹出的「一次移动多位」面板。
  * 记忆的步数由调用方读写 localStorage，组件本身只负责交互与校验。
  */
 const props = withDefaults(
@@ -16,9 +16,11 @@ const props = withDefaults(
     total: number
     /** 预填的步数（上次记忆值）。 */
     defaultSteps?: number
+    /** 长按阈值提示文本，例如「0.3 秒」。 */
+    longPressHint?: string
     loading?: boolean
   }>(),
-  { defaultSteps: 1, loading: false },
+  { defaultSteps: 1, loading: false, longPressHint: '0.3 秒' },
 )
 
 const emit = defineEmits<{
@@ -73,7 +75,7 @@ function confirmMove(): void {
     @update:show="emit('update:show', $event)"
   >
     <p class="muted small mb-8">
-      长按 ↑ / ↓ 按钮可打开此面板。输入的位数会被记住，下次长按时自动填入。
+      按住 ↑ / ↓ 按钮 {{ longPressHint }} 可打开此面板。输入的位数会被记住，下次长按时自动填入。
     </p>
     <div class="move-steps-field">
       <span>移动</span>

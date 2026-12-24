@@ -2794,7 +2794,7 @@ button {
   border: 2px solid var(--color-accent);
   opacity: 0.55;
   pointer-events: none;
-  animation: move-btn-press 1s linear forwards;
+  animation: move-btn-press var(--grw-press-ms, 300ms) linear forwards;
 }
 
 @keyframes move-btn-press {

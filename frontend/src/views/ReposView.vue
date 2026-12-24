@@ -18,6 +18,7 @@ import {
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
 import MoveStepsModal from '../components/MoveStepsModal.vue'
+import { DEFAULT_LONG_PRESS_MS } from '../composables/useLongPress'
 import RepoCard from '../components/RepoCard.vue'
 import { iconsApi, repoGroupsApi, reposApi, settingsApi } from '../api/endpoints'
 import type {
@@ -118,6 +119,12 @@ const groups = ref<RepoGroup[]>([])
 const newRepoDefaults = reactive({
   channel: 'stable' as RepoChannel,
   source_strategy: 'auto' as SourceStrategy,
+})
+/** 排序按钮长按阈值（毫秒），来自设置页「仓库与调度」。 */
+const longPressMs = ref(DEFAULT_LONG_PRESS_MS)
+const longPressHint = computed(() => {
+  const ms = longPressMs.value
+  return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)} 秒`
 })
 const loading = ref(true)
 const refreshing = ref(false)
@@ -358,6 +365,11 @@ async function load(silent = false): Promise<void> {
       const values = settingsResponse.values
       newRepoDefaults.channel = (values.default_channel ?? 'stable') as RepoChannel
       newRepoDefaults.source_strategy = (values.default_source_strategy ?? 'auto') as SourceStrategy
+      const configuredMs = Number(values.repo_move_long_press_ms)
+      longPressMs.value =
+        Number.isFinite(configuredMs) && configuredMs >= 100
+          ? Math.min(configuredMs, 2000)
+          : DEFAULT_LONG_PRESS_MS
     }
     error.value = ''
   } catch (caught) {
@@ -951,6 +963,7 @@ onMounted(() => {
             :deleting-id="deletingId"
             :error-expanded="isErrorExpanded(repo.id)"
             :group-label="groupNameById.get(repo.group_id ?? -1) ?? null"
+            :long-press-ms="longPressMs"
             @detail="goDetail"
             @check="handleCheck"
             @toggle="handleToggle"
@@ -1024,6 +1037,7 @@ onMounted(() => {
                 :toggling-id="togglingId"
                 :deleting-id="deletingId"
                 :error-expanded="isErrorExpanded(repo.id)"
+                :long-press-ms="longPressMs"
                 @detail="goDetail"
                 @check="handleCheck"
                 @toggle="handleToggle"
@@ -1047,6 +1061,7 @@ onMounted(() => {
       :position="moveModalPosition"
       :total="moveModalTotal"
       :default-steps="moveModalSteps"
+      :long-press-hint="longPressHint"
       :loading="moveModalLoading"
       @confirm="confirmMoveSteps"
     />

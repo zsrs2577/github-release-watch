@@ -75,6 +75,7 @@
     "job_lease_seconds": 600,
     "job_max_attempts": 3,
     "version_refetch_max_attempts": 2,
+    "repo_move_long_press_ms": 300,
     "github_oauth_client_id": "",
     "github_oauth_scopes": "read:user",
     "github_request_timeout_seconds": 20,

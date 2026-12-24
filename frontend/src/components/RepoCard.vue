@@ -2,7 +2,7 @@
 import { computed } from 'vue'
 import { NAlert, NButton, NTag, NTooltip } from 'naive-ui'
 import type { RepoSummary } from '../api/types'
-import { useLongPress } from '../composables/useLongPress'
+import { DEFAULT_LONG_PRESS_MS, useLongPress } from '../composables/useLongPress'
 import {
   formatDateTime,
   formatDateTimeShort,
@@ -25,6 +25,8 @@ const props = withDefaults(
     errorExpanded?: boolean
     /** 分组视角下显示所属分组名；「未分组」不显示。 */
     groupLabel?: string | null
+    /** 长按 ↑/↓ 的阈值（毫秒），来自设置项 `repo_move_long_press_ms`。 */
+    longPressMs?: number
   }>(),
   {
     sortable: false,
@@ -34,6 +36,7 @@ const props = withDefaults(
     deletingId: null,
     errorExpanded: false,
     groupLabel: null,
+    longPressMs: DEFAULT_LONG_PRESS_MS,
   },
 )
 
@@ -49,14 +52,19 @@ const emit = defineEmits<{
   'toggle-error': [repoId: number]
 }>()
 
+// 阈值用 getter 传入，随设置变化即时生效（无需重建组件）。
+const longPressThreshold = () => props.longPressMs
+
 const upPress = useLongPress(
   () => emit('long-press-move', props.repo, 'up'),
   () => emit('move', props.repo, 'up'),
+  longPressThreshold,
 )
 
 const downPress = useLongPress(
   () => emit('long-press-move', props.repo, 'down'),
   () => emit('move', props.repo, 'down'),
+  longPressThreshold,
 )
 
 // 模板中的 ref 需要手动解包（来自组合函数，非顶层 ref 自动解包范围）。
@@ -64,6 +72,18 @@ const upPressing = upPress.pressing
 const downPressing = downPress.pressing
 
 const fullSlug = computed(() => `${props.repo.owner}/${props.repo.repo}`)
+
+/** 规范化后的长按阈值（毫秒），用于提示文案与按压进度动画时长。 */
+const safeLongPressMs = computed(() => {
+  const ms = Number(props.longPressMs)
+  return Number.isFinite(ms) && ms >= 100 ? Math.min(ms, 2000) : DEFAULT_LONG_PRESS_MS
+})
+
+/** 长按阈值的中文提示，例如「0.3 秒」。 */
+const longPressHint = computed(
+  () =>
+    `${(safeLongPressMs.value / 1000).toFixed(safeLongPressMs.value % 1000 === 0 ? 0 : 1)} 秒`,
+)
 
 /** 仓库名过长时中间省略，避免 owner/repo 折行或撑出卡片。 */
 const shortSlug = computed(() => {
@@ -242,6 +262,7 @@ const latestReleaseTitle = computed(() => {
         <span
           class="move-btn-wrap"
           :class="{ 'move-btn-wrap--pressing': upPressing }"
+          :style="{ '--grw-press-ms': `${safeLongPressMs}ms` }"
           v-on="upPress.handlers"
         >
           <n-button
@@ -249,7 +270,7 @@ const latestReleaseTitle = computed(() => {
             quaternary
             :loading="movingKey === `${repo.id}:up`"
             :disabled="index === 0 || movingKey !== null"
-            title="上移一位（长按 1 秒可指定一次移动多位）"
+            :title="`上移一位（长按 ${longPressHint} 可指定一次移动多位）`"
             aria-label="上移一位"
           >
             ↑
@@ -258,6 +279,7 @@ const latestReleaseTitle = computed(() => {
         <span
           class="move-btn-wrap"
           :class="{ 'move-btn-wrap--pressing': downPressing }"
+          :style="{ '--grw-press-ms': `${safeLongPressMs}ms` }"
           v-on="downPress.handlers"
         >
           <n-button
@@ -265,7 +287,7 @@ const latestReleaseTitle = computed(() => {
             quaternary
             :loading="movingKey === `${repo.id}:down`"
             :disabled="index === props.total - 1 || movingKey !== null"
-            title="下移一位（长按 1 秒可指定一次移动多位）"
+            :title="`下移一位（长按 ${longPressHint} 可指定一次移动多位）`"
             aria-label="下移一位"
           >
             ↓
