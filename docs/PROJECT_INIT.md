@@ -418,7 +418,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 自动通过：审核任务成功回写草稿后，若 `review_auto_approve_enabled=true`、审核结果无错误、有非空原文与草稿、置信度达到门槛且无活动重审任务，直接转为 `approved` 并写入 `review_note`；项目自身的 breaking/security/major 风险标记不参与判断；原文正文为空的版本一律不自动通过；保存自动通过设置时会对现有 `draft` 队列立即应用一次；活动审核任务中的草稿跳过；批量人工通过仍禁止高风险。
 - 安装包挑选：`discover_releases_api` 解析 release 的 `assets`（id/name/url/size/content_type/label）写入 `releases.assets_json`；仓库 About 通过 `GET /repos/{owner}/{repo}` 写入 `repos.about_json`。新版本、资产变化或缺少 `packages_json` 时，抓取任务入队 `release_packages` 任务；历史版本首次最多补最新 3 个，新版本全部处理；`packages_v1` 提示词读取 `package_targets` 设置，只让 LLM 返回目标 `platform + arch` 匹配的 `asset_id` 与类型/中文标签，程序再按 `asset_id` 回填 GitHub 原始 `browser_download_url`，并再次校验目标；不下载、不转存，也不接受模型返回的 URL。默认目标为 Windows x64 与 Ubuntu/Debian x86_64，标签会完整写出目标名。没有匹配包时保存空数组；`packages_json` 为 `null` 表示尚未分类。仓库页“最新安装包”不再只看最新版本：按平台/架构分别扫描全部已获取版本，各取最新一条安装包，不同平台可来自不同版本，并在界面标注每个安装包的实际来源版本；某个目标在所有记录中都没有匹配包时不显示对应链接。版本详情页仍展示该版本自己的 `packages_json`。
 - 仓库简介：About 每 24 小时最多向 GitHub 刷新一次（`about_fetched_at`），由调度器独立的 `repo_about_refresh` 任务按天驱动（不依赖版本抓取间隔）；仓库有活动抓取时由抓取任务顺带刷新，避免同仓库重复请求；“彻底重新获取”强制刷新。刷新失败不影响版本抓取，且 24 小时内不重复入队；刷新成功但原文变化时旧译文失效。`about_v1` 提示词将简介翻译并清理为纯简体中文（保留产品名/平台/语言/协议等专有名词，去掉中英重复与英文整句），由 `repo_about` 任务异步保存 `description_zh` 与原文哈希；翻译失败按天重试，不在每次抓取重复调用 LLM。仓库页展示中文译文并可展开原文。
-- 应用图标：GitHub 章鱼猫 + 绿色心跳角标，用于顶栏、侧栏、登录页、favicon（16/32/48 多尺寸 ico 与 PNG）、Apple Touch Icon（180，满版不透明）、PWA（192/512 与 maskable-512）、`site.webmanifest` 与 README。
+- 应用图标：GitHub 章鱼猫 + 绿色心跳角标，用于侧栏、登录页、favicon（16/32/48 多尺寸 ico 与 PNG）、Apple Touch Icon（180，满版不透明）、PWA（192/512 与 maskable-512）、`site.webmanifest` 与 README。
 - GitHub 连通性测试：设置页在 GitHub 抓取代理下提供“测试 GitHub 连通性”按钮，调用 `POST /api/settings/github/test`（elevate），使用当前表单中的代理/超时或已保存值，依次测试 API、网页、Raw、git；结果向下展开显示每项状态、HTTP 码、耗时与错误，代理凭据脱敏，不保存表单。
 - 失败自动重试：审核失败原因属于已知可重试错误时（校验失败、上游请求失败/超时/网络错误等），调度器自动重新入队；轮次上限为 0 时持续重试，成功后自动重试轮次重置；手动重新审核也重置轮次；LLM 未配置、配置非法、预算耗尽等需要人工处理的问题不自动重试。
 - Changelog：每个仓库按版本发布时间倒序汇总已通过版本，输出 Markdown（可下载）。
@@ -463,7 +463,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - API 客户端自动附带 `X-CSRF-Token`；遇到 `ELEVATE_REQUIRED` 弹出 TOTP 模态，成功后重试原请求；401 返回登录页。
 - Markdown 统一走消毒组件；CSP 由应用中间件提供，禁止加载 release 中的远程图片（前端也不渲染远程 img）。
 - 列表/总览轮询 `/api/status`（15–30 秒），不使用 SSE。
-- 中文界面；顶栏显示项目名、导航、前后端版本、退出登录；移动端基本自适应。
+- 中文界面；采用**纯左侧栏**布局，不放横向顶栏：左侧栏顶部为应用图标 + 项目名 + 副标题，中部为分组导航（监控/内容/系统），底部为二次验证状态、前后端版本与退出登录；各页面自带一级标题（`PageHeader`），因此不再重复显示项目名与页面标题。窄屏（≤960px）隐藏左侧栏，改为顶部细窄移动栏（菜单按钮 + 项目名 + 验证状态）并通过抽屉展示同一份导航。
 - 返回统一遵循「从哪来就回哪」：详情页页头返回优先 `router.back()`，只有没有站内来源（直接打开/登录后跳转）时才使用页面 fallback；待审队列、仓库详情版本列表、搜索、运行记录的筛选/分页/搜索词写入 URL query，浏览器返回与页内快捷返回都能恢复原列表状态。
 
 ## 14. 部署、CI/CD 与镜像

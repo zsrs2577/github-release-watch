@@ -19,7 +19,6 @@
   --radius-control: 8px;
   --shadow-card: 0 1px 2px rgba(15, 23, 42, 0.04), 0 4px 16px rgba(15, 23, 42, 0.04);
   --shadow-topbar: 0 1px 0 var(--color-border);
-  --topbar-height: 56px;
 }
 
 *,
@@ -335,37 +334,12 @@ button {
 .app-layout {
   min-height: 100vh;
   display: flex;
-  flex-direction: column;
   background: var(--color-bg);
 }
 
-.app-topbar {
-  position: sticky;
-  top: 0;
-  z-index: 50;
-  height: var(--topbar-height);
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 20px;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(8px);
-  box-shadow: var(--shadow-topbar);
-}
-
-.topbar-left {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-}
-
-.topbar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-shrink: 0;
+/* 窄屏移动栏：桌面上完全隐藏，仅作为抽屉入口 */
+.app-mobilebar {
+  display: none;
 }
 
 .menu-toggle {
@@ -376,9 +350,10 @@ button {
   display: inline-flex;
   align-items: center;
   gap: 8px;
+  min-width: 0;
   color: var(--color-text);
   font-weight: 700;
-  font-size: 16px;
+  font-size: 15px;
   letter-spacing: 0.01em;
   text-decoration: none;
   white-space: nowrap;
@@ -393,35 +368,21 @@ button {
   color: var(--color-accent);
 }
 
-.topbar-page-title {
-  margin-left: 8px;
-  padding-left: 12px;
-  border-left: 1px solid var(--color-border);
-  color: var(--color-text-muted);
-  font-size: 13px;
-  white-space: nowrap;
-}
-
-.version-info {
-  color: var(--color-text-muted);
-  font-size: 12px;
-  white-space: nowrap;
-}
-
 .app-body {
   flex: 1;
   display: flex;
   align-items: stretch;
-  min-height: 0;
+  min-height: 100vh;
+  min-width: 0;
 }
 
 .app-sider {
   position: sticky;
-  top: var(--topbar-height);
+  top: 0;
   align-self: flex-start;
-  width: 232px;
+  width: 236px;
   flex-shrink: 0;
-  height: calc(100vh - var(--topbar-height));
+  height: 100vh;
   display: flex;
   flex-direction: column;
   border-right: 1px solid var(--color-border);
@@ -429,21 +390,18 @@ button {
 }
 
 .sider-header {
-  padding: 18px 18px 10px;
+  padding: 18px 16px 12px;
 }
 
-.sider-brand {
+.sider-brand-row {
   display: flex;
   align-items: center;
   gap: 8px;
-  font-weight: 700;
-  font-size: 14px;
-  color: var(--color-text);
-  white-space: nowrap;
+  min-width: 0;
 }
 
 .sider-subtitle {
-  margin-top: 2px;
+  margin-top: 4px;
   color: var(--color-text-muted);
   font-size: 12px;
 }
@@ -459,7 +417,7 @@ button {
 }
 
 .sider-footer {
-  padding: 12px 18px 16px;
+  padding: 12px 16px 16px;
   border-top: 1px solid var(--color-border);
   font-size: 12px;
   color: var(--color-text-muted);
@@ -468,12 +426,16 @@ button {
   gap: 4px;
 }
 
-.sider-meta code {
-  font-size: 11px;
+.sider-status {
+  margin-bottom: 2px;
 }
 
-.sider-elevate.is-elevated {
-  color: var(--color-success);
+.sider-logout {
+  margin-top: 6px;
+}
+
+.sider-meta code {
+  font-size: 11px;
 }
 
 .app-content {
@@ -2099,7 +2061,7 @@ button {
 
 .settings-toolbar {
   position: sticky;
-  top: calc(var(--topbar-height) + 8px);
+  top: 8px;
   z-index: 20;
   display: flex;
   flex-wrap: wrap;
@@ -2464,6 +2426,33 @@ button {
     display: inline-flex !important;
   }
 
+  .app-layout {
+    flex-direction: column;
+  }
+
+  .app-mobilebar {
+    position: sticky;
+    top: 0;
+    z-index: 40;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 12px;
+    background: rgba(255, 255, 255, 0.96);
+    backdrop-filter: blur(8px);
+    box-shadow: var(--shadow-topbar);
+  }
+
+  .app-mobilebar .brand-link {
+    flex: 1;
+    min-width: 0;
+    font-size: 14px;
+  }
+
+  .app-body {
+    min-height: 0;
+  }
+
   .app-sider {
     display: none;
   }
@@ -2478,8 +2467,8 @@ button {
     grid-template-columns: minmax(0, 1fr);
   }
 
-  .topbar-page-title {
-    display: none;
+  .settings-toolbar {
+    top: 4px;
   }
 
   .compare-grid {
@@ -2493,18 +2482,9 @@ button {
 }
 
 @media (max-width: 720px) {
-  .app-topbar {
-    padding: 0 12px;
-    gap: 8px;
-  }
-
   .brand-name {
     display: inline;
-    font-size: 14px;
-  }
-
-  .version-info {
-    display: none;
+    font-size: 13px;
   }
 
   .logout-label {
@@ -2583,10 +2563,6 @@ button {
     align-items: center;
     justify-content: space-between;
     width: 100%;
-  }
-
-  .settings-toolbar {
-    top: calc(var(--topbar-height) + 4px);
   }
 
   .auth-card {
