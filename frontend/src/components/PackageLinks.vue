@@ -4,9 +4,14 @@ import type { ReleasePackage } from '../api/types'
 import { formatBytes } from '../utils/format'
 import { notifyError, notifySuccess } from '../utils/feedback'
 
-defineProps<{
-  packages: ReleasePackage[]
-}>()
+withDefaults(
+  defineProps<{
+    packages: ReleasePackage[]
+    /** 跨版本聚合时显示每个安装包来自哪个版本。 */
+    showVersion?: boolean
+  }>(),
+  { showVersion: false },
+)
 
 const platformLabels: Record<string, string> = {
   windows: 'Windows',
@@ -60,6 +65,15 @@ async function copyLink(url: string): Promise<void> {
         <div class="package-meta muted small">
           <span>{{ pkg.name }}</span>
           <span v-if="pkg.size">{{ formatBytes(pkg.size) }}</span>
+          <span v-if="showVersion && pkg.version" class="package-version">
+            版本
+            <router-link
+              v-if="pkg.release_id"
+              class="link"
+              :to="{ name: 'version-detail', params: { id: pkg.release_id } }"
+            >{{ pkg.version }}</router-link>
+            <template v-else>{{ pkg.version }}</template>
+          </span>
         </div>
       </div>
       <n-button size="tiny" quaternary @click="copyLink(pkg.url)">复制链接</n-button>

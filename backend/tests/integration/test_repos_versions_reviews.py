@@ -696,11 +696,80 @@ def test_repo_and_version_expose_packages_and_about(client, settings) -> None:
     detail = client.get(f"/api/repos/{rid}").json()
     assert detail["about"]["description"] == "A useful app"
     assert detail["latest_packages"]["version"] == "v1.1.0"
-    assert detail["latest_packages"]["packages"] == expected_packages
+    latest_packages = detail["latest_packages"]["packages"]
+    assert [item["asset_id"] for item in latest_packages] == [101, 102]
+    assert all(item["version"] == "v1.1.0" for item in latest_packages)
+    assert all(item["release_id"] == latest_with_packages for item in latest_packages)
+    assert [item["label"] for item in latest_packages] == [
+        item["label"] for item in expected_packages
+    ]
     version = client.get(f"/api/versions/{latest_with_packages}").json()
     assert version["packages"] == expected_packages
     no_package_version = client.get(f"/api/versions/{no_packages}").json()
     assert no_package_version["packages"] == []
+
+
+def test_latest_packages_takes_newest_package_per_platform(client, settings) -> None:
+    """不同平台的最新安装包可以来自不同版本，各自取已获取记录中的最新一条。"""
+
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    windows_old = seed_release(
+        client, rid, "v1.0.0", published_at="2026-12-01T10:00:00Z", audit_status="approved"
+    )
+    linux_new = seed_release(
+        client, rid, "v1.1.0", published_at="2026-12-02T10:00:00Z", audit_status="approved"
+    )
+    empty_newest = seed_release(
+        client, rid, "v1.2.0", published_at="2026-12-03T10:00:00Z", audit_status="approved"
+    )
+    windows_package = {
+        "asset_id": 201,
+        "name": "App-Setup.exe",
+        "url": "https://github.com/acme/app/releases/download/v1.0.0/App-Setup.exe",
+        "size": 100,
+        "label": "Windows x64 安装包",
+        "platform": "windows",
+        "arch": "x64",
+        "kind": "installer",
+    }
+    linux_package = {
+        "asset_id": 202,
+        "name": "app-linux-amd64.tar.gz",
+        "url": "https://github.com/acme/app/releases/download/v1.1.0/app-linux-amd64.tar.gz",
+        "size": 200,
+        "label": "Ubuntu/Debian x86_64 便携包",
+        "platform": "linux",
+        "arch": "x64",
+        "kind": "portable",
+    }
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        db.get(Release, windows_old).packages_json = json.dumps([windows_package], ensure_ascii=False)
+        db.get(Release, linux_new).packages_json = json.dumps([linux_package], ensure_ascii=False)
+        db.get(Release, empty_newest).packages_json = "[]"
+        db.flush()
+
+    detail = client.get(f"/api/repos/{rid}").json()
+    latest = detail["latest_packages"]
+    assert latest is not None
+    assert latest["version"] == "v1.1.0"  # 最新贡献包的版本
+    assert [(item["asset_id"], item["version"]) for item in latest["packages"]] == [
+        (201, "v1.0.0"),
+        (202, "v1.1.0"),
+    ]
+    # 每个平台只保留最新一条：即使 v1.0.0 还有 Linux 包，也应取 v1.1.0 的。
+    with runtime.session() as db:
+        db.get(Release, windows_old).packages_json = json.dumps(
+            [windows_package, {**linux_package, "asset_id": 203}], ensure_ascii=False
+        )
+        db.flush()
+    detail = client.get(f"/api/repos/{rid}").json()
+    assert [(item["asset_id"], item["version"]) for item in detail["latest_packages"]["packages"]] == [
+        (201, "v1.0.0"),
+        (202, "v1.1.0"),
+    ]
 
 
 def test_patch_repo(client, settings) -> None:
