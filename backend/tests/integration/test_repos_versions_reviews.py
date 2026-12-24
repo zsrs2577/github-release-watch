@@ -1572,3 +1572,51 @@ def test_review_failure_categories_filter_and_serialize(app_factory) -> None:
 
     rejected = client.get("/api/reviews", headers=headers, params={"status": "bogus"})
     assert rejected.status_code == 422
+
+
+def test_repo_free_move_ignores_groups(client, settings) -> None:
+    """自由排序忽略分组：跨分组也能相邻移动，且不影响组内顺序。"""
+
+    headers = auth_headers(login(client, settings))
+    group = client.post("/api/repo-groups", headers=headers, json={"name": "自由排序测试"}).json()
+    gid = group["id"]
+    default_group = next(
+        item for item in client.get("/api/repo-groups").json()["items"] if item["is_system"]
+    )
+    a = create_repo(client, headers, url="https://github.com/acme/free-a")
+    b = create_repo(client, headers, url="https://github.com/acme/free-b", group_id=gid)
+    c = create_repo(client, headers, url="https://github.com/acme/free-c", group_id=default_group["id"])
+
+    def free_order() -> list[int]:
+        items = client.get("/api/repos").json()["items"]
+        return [item["id"] for item in sorted(items, key=lambda item: item["free_sort_order"])]
+
+    assert free_order() == [a["id"], b["id"], c["id"]]
+    assert [item["free_sort_order"] for item in client.get("/api/repos").json()["items"]] == [0, 1, 2]
+
+    # c 跨分组上移到 b 之前
+    moved = client.post(f"/api/repos/{c['id']}/free-move", headers=headers, json={"direction": "up"})
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["moved"] is True
+    assert moved.json()["position"] == 2
+    assert free_order() == [a["id"], c["id"], b["id"]]
+
+    # 组内顺序未受影响
+    items = client.get("/api/repos").json()["items"]
+    in_group = [item["id"] for item in items if item["group_id"] == gid]
+    assert in_group == [b["id"]]
+
+    # 已在最前再上移：不移动且不报错
+    top = client.post(f"/api/repos/{a['id']}/free-move", headers=headers, json={"direction": "up"})
+    assert top.status_code == 200
+    assert top.json()["moved"] is False
+    assert free_order() == [a["id"], c["id"], b["id"]]
+
+    # 删除后自由排序压缩，不出现跳位
+    assert client.delete(f"/api/repos/{a['id']}", headers=headers).status_code == 204
+    remaining = client.get("/api/repos").json()["items"]
+    assert sorted(item["free_sort_order"] for item in remaining) == [0, 1]
+    assert [item["id"] for item in sorted(remaining, key=lambda item: item["free_sort_order"])] == [
+        c["id"],
+        b["id"],
+    ]

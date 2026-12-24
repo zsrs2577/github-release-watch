@@ -126,6 +126,12 @@ export const reposApi = {
       body: { direction },
     }),
 
+  freeMove: (id: number, direction: 'up' | 'down') =>
+    apiRequest<{ moved: boolean; repo_id: number; position: number }>(
+      `/api/repos/${id}/free-move`,
+      { method: 'POST', body: { direction } },
+    ),
+
   backfill: (id: number) =>
     apiRequest<EnqueueResponse>(`/api/repos/${id}/backfill`, { method: 'POST' }),
 

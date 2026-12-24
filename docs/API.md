@@ -341,6 +341,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | DELETE `/api/repos/{id}` | 删除仓库及其 releases/audits/runs/相关 jobs | 会话 + CSRF + elevate |
 | POST `/api/repos/{id}/check` | 立即检查（入队或复用已有 fetch 任务） | 会话 + CSRF |
 | POST `/api/repos/{id}/move` | 同分组内单步排序：body `{"direction": "up|down"}`；返回 `{"moved","repo_id","position"}`，已在边界时 `moved:false` | 会话 + CSRF |
+| POST `/api/repos/{id}/free-move` | 自由排序（忽略分组）全局单步排序：body 同上；调整 `free_sort_order`，不影响组内顺序；边界时 `moved:false` | 会话 + CSRF |
 | POST `/api/repos/{id}/backfill` | 彻底重新获取：重置正文缺失自动重试计数、重新抓取补全正文并为缺失/失败审核补队 | 会话 + CSRF + elevate |
 | GET `/api/repos/{id}/icon` | 读取仓库项目图标（BLOB，带 `Cache-Control: private, max-age=31536000, immutable`） | 会话 |
 | GET `/api/repos/{id}/versions` | 版本分页 | 会话 |

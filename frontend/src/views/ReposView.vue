@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import {
   NAlert,
   NButton,
@@ -15,9 +15,9 @@ import {
   NSwitch,
   NTabPane,
   NTabs,
-  NTag,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
+import RepoCard from '../components/RepoCard.vue'
 import { iconsApi, repoGroupsApi, reposApi, settingsApi } from '../api/endpoints'
 import type {
   IconLibraryItem,
@@ -32,7 +32,6 @@ import type {
 } from '../api/types'
 import { useNow } from '../composables/useNow'
 import { confirmAction, errorText, notifyError, notifyInfo, notifySuccess } from '../utils/feedback'
-import { formatDateTime, formatRelative } from '../utils/format'
 import {
   channelOptions,
   proxyModeOptions,
@@ -41,6 +40,7 @@ import {
 
 const GITHUB_REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/
 const COLLAPSE_STORAGE_KEY = 'grw:repo-groups-collapsed'
+const VIEW_STORAGE_KEY = 'grw:repos-view'
 const ICON_MAX_BYTES = 512 * 1024
 const ICON_TYPES = new Set([
   'image/png',
@@ -60,7 +60,36 @@ interface RepoGroupView {
   repos: RepoSummary[]
 }
 
+type RepoViewMode = 'free' | 'group' | 'updated' | 'added'
+
+interface RepoViewOption {
+  value: RepoViewMode
+  label: string
+  hint: string
+}
+
+const VIEW_OPTIONS: RepoViewOption[] = [
+  { value: 'free', label: '自由排序', hint: '忽略分组，按自定义顺序排列，可用 ↑ ↓ 调整' },
+  { value: 'group', label: '分组视角', hint: '按分组归拢，组内可用 ↑ ↓ 调整顺序' },
+  { value: 'updated', label: '最近更新', hint: '按最近版本发布时间从新到旧' },
+  { value: 'added', label: '最新添加', hint: '按仓库添加时间从新到旧' },
+]
+
+function isViewMode(value: unknown): value is RepoViewMode {
+  return VIEW_OPTIONS.some((option) => option.value === value)
+}
+
+function readStoredView(): RepoViewMode | null {
+  try {
+    const stored = localStorage.getItem(VIEW_STORAGE_KEY)
+    return isViewMode(stored) ? stored : null
+  } catch {
+    return null
+  }
+}
+
 const router = useRouter()
+const route = useRoute()
 const now = useNow(30_000)
 
 const repos = ref<RepoSummary[]>([])
@@ -139,6 +168,70 @@ const iconSourceLabel = computed(() => {
   if (iconSourceType.value === 'library') return `图标库：${iconSourceUrl.value ?? ''}`
   if (iconSourceType.value === 'upload') return '本地上传'
   return '已有图标'
+})
+
+/** 当前视角：默认「自由排序」；URL query 优先，其次读上次选择。 */
+const viewMode = ref<RepoViewMode>(
+  isViewMode(route.query.view) ? route.query.view : (readStoredView() ?? 'free'),
+)
+
+const viewHint = computed(
+  () => VIEW_OPTIONS.find((option) => option.value === viewMode.value)?.hint ?? '',
+)
+
+const groupNameById = computed(() => {
+  const map = new Map<number, string>()
+  for (const group of groups.value) {
+    if (!group.is_system) map.set(group.id, group.name)
+  }
+  return map
+})
+
+function repoRecencyKey(repo: RepoSummary): [number, number, number] {
+  const published = repo.latest_release?.published_at
+  const stamp = published ? Date.parse(published) : NaN
+  return [
+    Number.isNaN(stamp) ? 0 : 1,
+    Number.isNaN(stamp) ? 0 : stamp,
+    repo.id,
+  ]
+}
+
+function repoAddedKey(repo: RepoSummary): [number, number] {
+  const created = Date.parse(repo.created_at)
+  return [Number.isNaN(created) ? 0 : created, repo.id]
+}
+
+/** 「最近更新」「最新添加」视角的扁平列表（忽略分组）。 */
+const flatRepos = computed<RepoSummary[]>(() => {
+  const items = repos.value.slice()
+  if (viewMode.value === 'free') {
+    items.sort((a, b) => {
+      const diff = (a.free_sort_order ?? 0) - (b.free_sort_order ?? 0)
+      return diff !== 0 ? diff : a.id - b.id
+    })
+    return items
+  }
+  if (viewMode.value === 'updated') {
+    items.sort((a, b) => {
+      const [aHas, aStamp, aId] = repoRecencyKey(a)
+      const [bHas, bStamp, bId] = repoRecencyKey(b)
+      if (aHas !== bHas) return bHas - aHas
+      if (aStamp !== bStamp) return bStamp - aStamp
+      return bId - aId
+    })
+    return items
+  }
+  if (viewMode.value === 'added') {
+    items.sort((a, b) => {
+      const [aStamp, aId] = repoAddedKey(a)
+      const [bStamp, bId] = repoAddedKey(b)
+      if (aStamp !== bStamp) return bStamp - aStamp
+      return bId - aId
+    })
+    return items
+  }
+  return items
 })
 
 const groupedRepos = computed<RepoGroupView[]>(() => {
@@ -541,7 +634,11 @@ async function moveRepo(repo: RepoSummary, direction: 'up' | 'down'): Promise<vo
   if (movingRepoKey.value !== null) return
   movingRepoKey.value = `${repo.id}:${direction}`
   try {
-    const result = await reposApi.move(repo.id, direction)
+    // 自由排序按全局顺序调整；分组视角仍按组内顺序调整。
+    const result =
+      viewMode.value === 'free'
+        ? await reposApi.freeMove(repo.id, direction)
+        : await reposApi.move(repo.id, direction)
     if (result.moved) await load(true)
   } catch (caught) {
     notifyError(caught)
@@ -549,6 +646,39 @@ async function moveRepo(repo: RepoSummary, direction: 'up' | 'down'): Promise<vo
     movingRepoKey.value = null
   }
 }
+
+function persistView(mode: RepoViewMode): void {
+  try {
+    localStorage.setItem(VIEW_STORAGE_KEY, mode)
+  } catch {
+    // 隐私模式等禁用存储时忽略，仅影响记忆功能
+  }
+}
+
+function setViewMode(mode: RepoViewMode): void {
+  if (mode === viewMode.value) return
+  viewMode.value = mode
+  persistView(mode)
+  const query = { ...route.query }
+  if (mode === 'free') {
+    delete query.view
+  } else {
+    query.view = mode
+  }
+  void router.replace({ name: 'repos', query })
+}
+
+// 浏览器前进/后退或外部链接带 view 参数时同步视角。
+watch(
+  () => route.query.view,
+  (raw) => {
+    const next: RepoViewMode = isViewMode(raw) ? raw : 'free'
+    if (next !== viewMode.value) {
+      viewMode.value = next
+      persistView(next)
+    }
+  },
+)
 
 function openCreateGroup(): void {
   groupName.value = ''
@@ -686,6 +816,20 @@ onMounted(() => {
   <div class="page">
     <PageHeader title="仓库" description="管理监控的 GitHub 仓库：分组、新增、编辑、启停、手动检查与删除。">
       <template #actions>
+        <div class="view-switch" role="group" aria-label="仓库视角">
+          <button
+            v-for="option in VIEW_OPTIONS"
+            :key="option.value"
+            type="button"
+            class="view-switch-btn"
+            :class="{ 'view-switch-btn--active': viewMode === option.value }"
+            :aria-pressed="viewMode === option.value"
+            :title="option.hint"
+            @click="setViewMode(option.value)"
+          >
+            {{ option.label }}
+          </button>
+        </div>
         <n-button :loading="refreshing" @click="load(true)">刷新</n-button>
         <n-button @click="openCreateGroup">新增分组</n-button>
         <n-button type="primary" @click="openCreate">新增仓库</n-button>
@@ -720,7 +864,33 @@ onMounted(() => {
       <template v-else>
         <p class="list-summary muted">
           共 {{ repos.length }} 个仓库，启用 {{ repos.filter((item) => item.enabled).length }} 个，{{ customGroupCount }} 个分组
+          <span class="list-summary-view">· {{ viewHint }}</span>
         </p>
+        <div v-if="viewMode !== 'group'" class="repo-grid repo-grid--flat">
+          <RepoCard
+            v-for="(repo, repoIndex) in flatRepos"
+            :key="repo.id"
+            :repo="repo"
+            :index="repoIndex"
+            :total="flatRepos.length"
+            :now="now"
+            :sortable="viewMode === 'free'"
+            :moving-key="movingRepoKey"
+            :checking-id="checkingId"
+            :toggling-id="togglingId"
+            :deleting-id="deletingId"
+            :error-expanded="isErrorExpanded(repo.id)"
+            :group-label="groupNameById.get(repo.group_id ?? -1) ?? null"
+            @detail="goDetail"
+            @check="handleCheck"
+            @toggle="handleToggle"
+            @edit="openEdit"
+            @remove="handleDelete"
+            @move="moveRepo"
+            @toggle-error="toggleError"
+          />
+        </div>
+        <template v-else>
         <section v-for="(group, groupIndex) in groupedRepos" :key="group.key" class="repo-group">
           <div class="repo-group-head">
             <button
@@ -770,149 +940,32 @@ onMounted(() => {
           </div>
           <div v-show="!isGroupCollapsed(group.key)">
             <div v-if="group.repos.length > 0" class="repo-grid">
-              <article v-for="(repo, repoIndex) in group.repos" :key="repo.id" class="repo-card">
-            <div class="repo-card-head">
-              <div class="repo-card-head-main">
-                <img
-                  v-if="repo.icon_url"
-                  class="repo-icon-card"
-                  :src="repo.icon_url"
-                  :alt="`${repo.name} 图标`"
-                  loading="lazy"
-                />
-                <div class="repo-card-title">
-                  <router-link class="link-strong repo-name" :to="{ name: 'repo-detail', params: { id: repo.id } }">
-                    {{ repo.name }}
-                  </router-link>
-                  <div class="repo-slug small">
-                    <a
-                      class="link repo-slug-link"
-                      :href="repo.url"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
-                    >{{ repo.owner }}/{{ repo.repo }}</a>
-                    <a
-                      v-if="repo.homepage_url"
-                      class="repo-homepage-link"
-                      :href="repo.homepage_url"
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      title="打开官网"
-                      aria-label="打开官网"
-                    >
-                      <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true">
-                        <path
-                          fill="currentColor"
-                          d="M10 1h5v5h-2V3.41L7.7 8.71 6.29 7.3 11.59 2H10V1ZM2 3h5v2H4v7h7V9h2v6H2V3Z"
-                        />
-                      </svg>
-                    </a>
-                  </div>
-                </div>
-              </div>
-              <div class="repo-card-head-right">
-                <div class="tag-group">
-                  <n-tag :type="repo.enabled ? 'success' : 'default'" size="small" :bordered="false">
-                    {{ repo.enabled ? '已启用' : '已停用' }}
-                  </n-tag>
-                  <router-link
-                    v-if="repo.pending_reviews > 0"
-                    class="link"
-                    :to="{ name: 'review', query: { repo_id: repo.id } }"
-                  >
-                    <n-tag type="warning" size="small" :bordered="false">待审 {{ repo.pending_reviews }}</n-tag>
-                  </router-link>
-                  <button
-                    v-if="repo.last_error"
-                    type="button"
-                    class="repo-error-toggle"
-                    :aria-expanded="isErrorExpanded(repo.id)"
-                    :title="isErrorExpanded(repo.id) ? '收起错误详情' : '查看错误详情'"
-                    @click="toggleError(repo.id)"
-                  >
-                    <n-tag type="error" size="small" :bordered="false">
-                      错误 {{ isErrorExpanded(repo.id) ? '▴' : '▾' }}
-                    </n-tag>
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div class="repo-info">
-              <div class="repo-info-row">
-                <span class="info-label">最近版本</span>
-                <span class="info-value">
-                  {{ repo.last_version || '—' }}
-                  <template v-if="repo.latest_release?.published_at">
-                    · {{ formatDateTime(repo.latest_release.published_at) }}
-                  </template>
-                </span>
-              </div>
-              <div class="repo-info-row">
-                <span class="info-label">上次检查</span>
-                <span class="info-value">{{ formatDateTime(repo.last_checked_at) }}</span>
-              </div>
-              <div class="repo-info-row">
-                <span class="info-label">下次检查</span>
-                <span class="info-value">
-                  <template v-if="repo.next_check_at">
-                    {{ formatDateTime(repo.next_check_at) }}（{{ formatRelative(repo.next_check_at, now) }}）
-                  </template>
-                  <template v-else>—</template>
-                </span>
-              </div>
-            </div>
-
-            <n-alert
-              v-if="repo.last_error && isErrorExpanded(repo.id)"
-              type="error"
-              :bordered="false"
-              class="repo-error"
-            >
-              最近错误：{{ repo.last_error }}
-            </n-alert>
-
-            <div class="repo-actions">
-              <n-button size="small" type="primary" secondary @click="goDetail(repo)">详情</n-button>
-              <n-button size="small" :loading="checkingId === repo.id" :disabled="checkingId !== null && checkingId !== repo.id" @click="handleCheck(repo)">
-                手动检查
-              </n-button>
-              <n-button size="small" :loading="togglingId === repo.id" :disabled="togglingId !== null && togglingId !== repo.id" @click="handleToggle(repo)">
-                {{ repo.enabled ? '停用' : '启用' }}
-              </n-button>
-              <n-button size="small" @click="openEdit(repo)">编辑</n-button>
-              <n-button
-                size="small"
-                quaternary
-                :loading="movingRepoKey === `${repo.id}:up`"
-                :disabled="repoIndex === 0 || movingRepoKey !== null"
-                title="上移一位"
-                aria-label="上移一位"
-                @click="moveRepo(repo, 'up')"
-              >
-                ↑
-              </n-button>
-              <n-button
-                size="small"
-                quaternary
-                :loading="movingRepoKey === `${repo.id}:down`"
-                :disabled="repoIndex === group.repos.length - 1 || movingRepoKey !== null"
-                title="下移一位"
-                aria-label="下移一位"
-                @click="moveRepo(repo, 'down')"
-              >
-                ↓
-              </n-button>
-              <n-button size="small" type="error" ghost :loading="deletingId === repo.id" :disabled="deletingId !== null && deletingId !== repo.id" @click="handleDelete(repo)">
-                删除
-              </n-button>
-            </div>
-              </article>
+              <RepoCard
+                v-for="(repo, repoIndex) in group.repos"
+                :key="repo.id"
+                :repo="repo"
+                :index="repoIndex"
+                :total="group.repos.length"
+                :now="now"
+                sortable
+                :moving-key="movingRepoKey"
+                :checking-id="checkingId"
+                :toggling-id="togglingId"
+                :deleting-id="deletingId"
+                :error-expanded="isErrorExpanded(repo.id)"
+                @detail="goDetail"
+                @check="handleCheck"
+                @toggle="handleToggle"
+                @edit="openEdit"
+                @remove="handleDelete"
+                @move="moveRepo"
+                @toggle-error="toggleError"
+              />
             </div>
             <div v-else class="repo-group-empty muted">该分组暂无仓库</div>
           </div>
         </section>
+        </template>
       </template>
     </template>
 
