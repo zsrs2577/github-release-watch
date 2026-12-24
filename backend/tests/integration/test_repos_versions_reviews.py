@@ -1620,3 +1620,81 @@ def test_repo_free_move_ignores_groups(client, settings) -> None:
         c["id"],
         b["id"],
     ]
+
+
+def test_repo_move_steps_and_clamping(client, settings) -> None:
+    """一次移动多位：正常按 steps 移动，越界贴边，单步仍保持到边界不动。"""
+
+    headers = auth_headers(login(client, settings))
+    group = client.post("/api/repo-groups", headers=headers, json={"name": "多步排序"}).json()
+    gid = group["id"]
+    repos = [
+        create_repo(client, headers, url=f"https://github.com/acme/steps-{name}", group_id=gid)
+        for name in ("a", "b", "c", "d", "e")
+    ]
+    ids = [item["id"] for item in repos]
+
+    def group_order() -> list[int]:
+        items = client.get("/api/repos").json()["items"]
+        return [item["id"] for item in items if item["group_id"] == gid]
+
+    assert group_order() == ids
+
+    # e 上移 3 位 -> 第 2 位
+    moved = client.post(
+        f"/api/repos/{ids[4]}/move", headers=headers, json={"direction": "up", "steps": 3}
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["moved"] is True
+    assert moved.json()["position"] == 2
+    assert group_order() == [ids[0], ids[4], ids[1], ids[2], ids[3]]
+
+    # a 下移 2 位
+    moved = client.post(
+        f"/api/repos/{ids[0]}/move", headers=headers, json={"direction": "down", "steps": 2}
+    )
+    assert moved.json()["position"] == 3
+    assert group_order() == [ids[4], ids[1], ids[0], ids[2], ids[3]]
+
+    # 越界贴边：a 上移 99 位 -> 第 1 位
+    moved = client.post(
+        f"/api/repos/{ids[0]}/move", headers=headers, json={"direction": "up", "steps": 99}
+    )
+    assert moved.json()["position"] == 1
+    assert group_order()[0] == ids[0]
+
+    # 单步到边界仍返回 moved:false
+    top = client.post(
+        f"/api/repos/{ids[0]}/move", headers=headers, json={"direction": "up"}
+    )
+    assert top.json()["moved"] is False
+
+    # 自由排序同样支持多步并跨分组
+    other = create_repo(client, headers, url="https://github.com/acme/steps-other")
+    free_before = [
+        item["id"]
+        for item in sorted(
+            client.get("/api/repos").json()["items"], key=lambda item: item["free_sort_order"]
+        )
+    ]
+    assert free_before[-1] == other["id"]
+    moved = client.post(
+        f"/api/repos/{other['id']}/free-move",
+        headers=headers,
+        json={"direction": "up", "steps": 2},
+    )
+    assert moved.status_code == 200, moved.text
+    assert moved.json()["position"] == len(free_before) - 2
+    free_after = [
+        item["id"]
+        for item in sorted(
+            client.get("/api/repos").json()["items"], key=lambda item: item["free_sort_order"]
+        )
+    ]
+    assert free_after == [*free_before[:-3], other["id"], *free_before[-3:-1]]
+
+    # steps 非法值被 schema 拒绝
+    bad = client.post(
+        f"/api/repos/{ids[0]}/move", headers=headers, json={"direction": "up", "steps": 0}
+    )
+    assert bad.status_code == 422

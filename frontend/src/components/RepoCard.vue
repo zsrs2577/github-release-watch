@@ -1,7 +1,13 @@
 <script setup lang="ts">
-import { NAlert, NButton, NTag } from 'naive-ui'
+import { computed } from 'vue'
+import { NAlert, NButton, NTag, NTooltip } from 'naive-ui'
 import type { RepoSummary } from '../api/types'
-import { formatDateTime, formatRelative } from '../utils/format'
+import { useLongPress } from '../composables/useLongPress'
+import {
+  formatDateTime,
+  formatDateTimeShort,
+  formatRelative,
+} from '../utils/format'
 
 const props = withDefaults(
   defineProps<{
@@ -38,8 +44,58 @@ const emit = defineEmits<{
   edit: [repo: RepoSummary]
   remove: [repo: RepoSummary]
   move: [repo: RepoSummary, direction: 'up' | 'down']
+  /** 长按 ↑/↓ 满 1 秒：请求打开「一次移动多位」面板。 */
+  'long-press-move': [repo: RepoSummary, direction: 'up' | 'down']
   'toggle-error': [repoId: number]
 }>()
+
+const upPress = useLongPress(
+  () => emit('long-press-move', props.repo, 'up'),
+  () => emit('move', props.repo, 'up'),
+)
+
+const downPress = useLongPress(
+  () => emit('long-press-move', props.repo, 'down'),
+  () => emit('move', props.repo, 'down'),
+)
+
+// 模板中的 ref 需要手动解包（来自组合函数，非顶层 ref 自动解包范围）。
+const upPressing = upPress.pressing
+const downPressing = downPress.pressing
+
+const fullSlug = computed(() => `${props.repo.owner}/${props.repo.repo}`)
+
+/** 仓库名过长时中间省略，避免 owner/repo 折行或撑出卡片。 */
+const shortSlug = computed(() => {
+  const slug = fullSlug.value
+  const max = 34
+  if (slug.length <= max) return slug
+  const owner = props.repo.owner
+  const repo = props.repo.repo
+  // 优先截断仓库名（变化更多、辨识度更低的后半段）
+  const keepOwner = Math.min(owner.length, Math.max(8, Math.floor(max / 2)))
+  const ownerPart = owner.slice(0, keepOwner)
+  const remain = max - ownerPart.length - 2 // 「/」与「…」
+  const repoPart = repo.slice(0, Math.max(6, remain))
+  return `${ownerPart}/${repoPart}…`
+})
+
+const nextCheckTitle = computed(() => {
+  const next = props.repo.next_check_at
+  if (!next) return '尚未安排下次检查'
+  return `下次检查：${formatDateTime(next)}（${formatRelative(next, props.now)}）`
+})
+
+const lastCheckedTitle = computed(() => {
+  const last = props.repo.last_checked_at
+  return last ? `上次检查：${formatDateTime(last)}` : '尚未检查'
+})
+
+const latestReleaseTitle = computed(() => {
+  const published = props.repo.latest_release?.published_at
+  if (!published) return props.repo.last_version || '暂无版本'
+  return `${props.repo.last_version || '—'} · ${formatDateTime(published)}`
+})
 </script>
 
 <template>
@@ -61,13 +117,18 @@ const emit = defineEmits<{
             {{ repo.name }}
           </router-link>
           <div class="repo-slug small">
-            <a
-              class="link repo-slug-link"
-              :href="repo.url"
-              target="_blank"
-              rel="noopener noreferrer"
-              :title="`在 GitHub 打开 ${repo.owner}/${repo.repo}`"
-            >{{ repo.owner }}/{{ repo.repo }}</a>
+            <n-tooltip trigger="hover" :delay="300">
+              <template #trigger>
+                <a
+                  class="link repo-slug-link"
+                  :href="repo.url"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  :title="`在 GitHub 打开 ${fullSlug}`"
+                >{{ shortSlug }}</a>
+              </template>
+              在 GitHub 打开 {{ fullSlug }}
+            </n-tooltip>
             <a
               v-if="repo.homepage_url"
               class="repo-homepage-link"
@@ -119,25 +180,37 @@ const emit = defineEmits<{
     <div class="repo-info">
       <div class="repo-info-row">
         <span class="info-label">最近版本</span>
-        <span class="info-value">
-          {{ repo.last_version || '—' }}
+        <n-tooltip trigger="hover" :delay="300">
+          <template #trigger>
+            <span class="info-value info-value--clamp">{{ repo.last_version || '—' }}</span>
+          </template>
+          {{ latestReleaseTitle }}
+        </n-tooltip>
+        <span class="info-value info-value--aux">
           <template v-if="repo.latest_release?.published_at">
-            · {{ formatDateTime(repo.latest_release.published_at) }}
+            {{ formatDateTimeShort(repo.latest_release.published_at) }}
           </template>
         </span>
       </div>
-      <div class="repo-info-row">
-        <span class="info-label">上次检查</span>
-        <span class="info-value">{{ formatDateTime(repo.last_checked_at) }}</span>
-      </div>
-      <div class="repo-info-row">
-        <span class="info-label">下次检查</span>
-        <span class="info-value">
-          <template v-if="repo.next_check_at">
-            {{ formatDateTime(repo.next_check_at) }}（{{ formatRelative(repo.next_check_at, now) }}）
+      <div class="repo-info-row repo-info-row--checks">
+        <n-tooltip trigger="hover" :delay="300">
+          <template #trigger>
+            <span class="info-chip">
+              <span class="info-chip-label">上次</span>
+              <span class="info-chip-value">{{ formatDateTimeShort(repo.last_checked_at) }}</span>
+            </span>
           </template>
-          <template v-else>—</template>
-        </span>
+          {{ lastCheckedTitle }}
+        </n-tooltip>
+        <n-tooltip trigger="hover" :delay="300">
+          <template #trigger>
+            <span class="info-chip">
+              <span class="info-chip-label">下次</span>
+              <span class="info-chip-value">{{ formatDateTimeShort(repo.next_check_at) }}</span>
+            </span>
+          </template>
+          {{ nextCheckTitle }}
+        </n-tooltip>
       </div>
     </div>
 
@@ -165,28 +238,39 @@ const emit = defineEmits<{
       </n-button>
       <n-button size="small" @click="emit('edit', repo)">编辑</n-button>
       <template v-if="sortable">
-        <n-button
-          size="small"
-          quaternary
-          :loading="movingKey === `${repo.id}:up`"
-          :disabled="index === 0 || movingKey !== null"
-          title="上移一位"
-          aria-label="上移一位"
-          @click="emit('move', repo, 'up')"
+        <!-- 长按手势绑定在外层包裹元素上：n-button 不透传原生 pointer 事件。 -->
+        <span
+          class="move-btn-wrap"
+          :class="{ 'move-btn-wrap--pressing': upPressing }"
+          v-on="upPress.handlers"
         >
-          ↑
-        </n-button>
-        <n-button
-          size="small"
-          quaternary
-          :loading="movingKey === `${repo.id}:down`"
-          :disabled="index === props.total - 1 || movingKey !== null"
-          title="下移一位"
-          aria-label="下移一位"
-          @click="emit('move', repo, 'down')"
+          <n-button
+            size="small"
+            quaternary
+            :loading="movingKey === `${repo.id}:up`"
+            :disabled="index === 0 || movingKey !== null"
+            title="上移一位（长按 1 秒可指定一次移动多位）"
+            aria-label="上移一位"
+          >
+            ↑
+          </n-button>
+        </span>
+        <span
+          class="move-btn-wrap"
+          :class="{ 'move-btn-wrap--pressing': downPressing }"
+          v-on="downPress.handlers"
         >
-          ↓
-        </n-button>
+          <n-button
+            size="small"
+            quaternary
+            :loading="movingKey === `${repo.id}:down`"
+            :disabled="index === props.total - 1 || movingKey !== null"
+            title="下移一位（长按 1 秒可指定一次移动多位）"
+            aria-label="下移一位"
+          >
+            ↓
+          </n-button>
+        </span>
       </template>
       <n-button
         size="small"

@@ -73,6 +73,8 @@ class RepoMoveRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
     direction: Literal["up", "down"]
+    # 一次移动的位数；缺省 1 表示单步。超界时移动到列表首/尾。
+    steps: int = Field(default=1, ge=1, le=500)
 
 
 class IconResolveRequest(BaseModel):
