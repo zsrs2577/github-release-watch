@@ -110,6 +110,7 @@ const groupError = ref('')
 const deletingGroupId = ref<number | null>(null)
 const reorderLoading = ref(false)
 const collapsedGroups = ref<Record<string, boolean>>(readCollapsedGroups())
+const expandedErrorIds = ref<Set<number>>(new Set())
 
 const form = reactive({
   url: '',
@@ -198,6 +199,20 @@ function toggleGroup(key: string): void {
   persistCollapsedGroups()
 }
 
+function isErrorExpanded(repoId: number): boolean {
+  return expandedErrorIds.value.has(repoId)
+}
+
+function toggleError(repoId: number): void {
+  const next = new Set(expandedErrorIds.value)
+  if (next.has(repoId)) {
+    next.delete(repoId)
+  } else {
+    next.add(repoId)
+  }
+  expandedErrorIds.value = next
+}
+
 async function load(silent = false): Promise<void> {
   if (!silent) loading.value = true
   if (silent) refreshing.value = true
@@ -210,6 +225,13 @@ async function load(silent = false): Promise<void> {
     ])
     repos.value = repoResponse.items
     groups.value = groupResponse.items
+    // 只保留仍然存在错误的仓库展开状态，避免错误恢复后再次出现时自动展开。
+    const errorIds = new Set(
+      repoResponse.items.filter((item) => item.last_error).map((item) => item.id),
+    )
+    expandedErrorIds.value = new Set(
+      [...expandedErrorIds.value].filter((repoId) => errorIds.has(repoId)),
+    )
     if (settingsResponse) {
       const values = settingsResponse.values
       newRepoDefaults.channel = (values.default_channel ?? 'stable') as RepoChannel
@@ -801,6 +823,18 @@ onMounted(() => {
                   >
                     <n-tag type="warning" size="small" :bordered="false">待审 {{ repo.pending_reviews }}</n-tag>
                   </router-link>
+                  <button
+                    v-if="repo.last_error"
+                    type="button"
+                    class="repo-error-toggle"
+                    :aria-expanded="isErrorExpanded(repo.id)"
+                    :title="isErrorExpanded(repo.id) ? '收起错误详情' : '查看错误详情'"
+                    @click="toggleError(repo.id)"
+                  >
+                    <n-tag type="error" size="small" :bordered="false">
+                      错误 {{ isErrorExpanded(repo.id) ? '▴' : '▾' }}
+                    </n-tag>
+                  </button>
                 </div>
               </div>
             </div>
@@ -830,7 +864,12 @@ onMounted(() => {
               </div>
             </div>
 
-            <n-alert v-if="repo.last_error" type="error" :bordered="false" class="repo-error">
+            <n-alert
+              v-if="repo.last_error && isErrorExpanded(repo.id)"
+              type="error"
+              :bordered="false"
+              class="repo-error"
+            >
               最近错误：{{ repo.last_error }}
             </n-alert>
 
