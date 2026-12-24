@@ -27,6 +27,19 @@ const activeGroupKey = ref('')
 const activeFieldKey = ref('')
 let scrollFrame = 0
 
+/** 鼠标离开分组后，子项展开状态继续保留的时长（毫秒），避免刚移开就缩回。 */
+const LEAVE_RETENTION_MS = 1500
+
+/** 鼠标当前悬停的分组；与延迟保留集合共同决定子项是否展开。 */
+const hoverGroupKey = ref('')
+/** 鼠标刚离开、仍在保留期内的分组集合。 */
+const lingeringGroupKeys = ref<Set<string>>(new Set())
+const lingeringTimers = new Map<string, number>()
+
+let settleTimer = 0
+/** 点击导引后的平滑滚动期间暂停按滚动位置切换展开项，避免经过的分组反复展开/折叠。 */
+let suppressScrollSync = false
+
 const targets = computed<TocTarget[]>(() => {
   const result: TocTarget[] = []
   for (const group of props.groups) {
@@ -70,6 +83,10 @@ function handleScroll(): void {
   if (scrollFrame) return
   scrollFrame = window.requestAnimationFrame(() => {
     scrollFrame = 0
+    if (suppressScrollSync) {
+      scheduleScrollSettle()
+      return
+    }
     updateActive()
   })
 }
@@ -79,11 +96,61 @@ function jumpTo(targetId: string, groupKey: string, fieldKey = ''): void {
   if (!element) return
   activeGroupKey.value = groupKey
   activeFieldKey.value = fieldKey
+  suppressScrollSync = true
+  scheduleScrollSettle()
   const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
   window.scrollTo({
     top: Math.max(0, element.getBoundingClientRect().top + window.scrollY - getScrollOffset()),
     behavior: reduceMotion ? 'auto' : 'smooth',
   })
+}
+
+function scheduleScrollSettle(): void {
+  if (settleTimer) window.clearTimeout(settleTimer)
+  settleTimer = window.setTimeout(() => {
+    settleTimer = 0
+    suppressScrollSync = false
+    updateActive()
+  }, 180)
+}
+
+function setLingering(key: string, value: boolean): void {
+  const next = new Set(lingeringGroupKeys.value)
+  if (value) next.add(key)
+  else next.delete(key)
+  lingeringGroupKeys.value = next
+}
+
+function clearLingeringTimer(key: string): void {
+  const timer = lingeringTimers.get(key)
+  if (timer !== undefined) {
+    window.clearTimeout(timer)
+    lingeringTimers.delete(key)
+  }
+}
+
+function handleGroupEnter(key: string): void {
+  clearLingeringTimer(key)
+  setLingering(key, false)
+  hoverGroupKey.value = key
+}
+
+function handleGroupLeave(key: string): void {
+  if (hoverGroupKey.value === key) hoverGroupKey.value = ''
+  // 离开后保留一段时间再折叠，给用户留出定位和点击子项的时间。
+  setLingering(key, true)
+  clearLingeringTimer(key)
+  lingeringTimers.set(
+    key,
+    window.setTimeout(() => {
+      lingeringTimers.delete(key)
+      if (hoverGroupKey.value !== key) setLingering(key, false)
+    }, LEAVE_RETENTION_MS),
+  )
+}
+
+function isGroupExpanded(key: string): boolean {
+  return hoverGroupKey.value === key || lingeringGroupKeys.value.has(key)
 }
 
 onMounted(() => {
@@ -96,6 +163,9 @@ onBeforeUnmount(() => {
   window.removeEventListener('scroll', handleScroll)
   window.removeEventListener('resize', handleScroll)
   if (scrollFrame) window.cancelAnimationFrame(scrollFrame)
+  if (settleTimer) window.clearTimeout(settleTimer)
+  for (const timer of lingeringTimers.values()) window.clearTimeout(timer)
+  lingeringTimers.clear()
 })
 </script>
 
@@ -110,7 +180,12 @@ onBeforeUnmount(() => {
         v-for="group in groups"
         :key="group.key"
         class="toc-group"
-        :class="{ 'is-active': activeGroupKey === group.key }"
+        :class="{
+          'is-active': activeGroupKey === group.key,
+          'is-expanded': isGroupExpanded(group.key),
+        }"
+        @mouseenter="handleGroupEnter(group.key)"
+        @mouseleave="handleGroupLeave(group.key)"
       >
         <button
           type="button"
@@ -243,7 +318,7 @@ onBeforeUnmount(() => {
 }
 
 .toc-group.is-active > .toc-children,
-.toc-group:hover > .toc-children,
+.toc-group.is-expanded > .toc-children,
 .toc-group:focus-within > .toc-children {
   max-height: 760px;
   opacity: 1;
