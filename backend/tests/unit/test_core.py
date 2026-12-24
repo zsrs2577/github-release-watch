@@ -443,7 +443,7 @@ def test_parse_packages_filters_configured_targets_and_labels() -> None:
 
 
 def test_settings_specs_consistency() -> None:
-    assert len(SETTING_KEYS) == 50
+    assert len(SETTING_KEYS) == 51
     assert set(DEFAULT_VALUES.keys()) == set(SETTING_KEYS) - {"llm_api_key", "github_oauth_client_secret"}
     assert all(key in SETTING_KEYS for key in SENSITIVE_KEYS)
     assert "llm_api_key" not in DEFAULT_VALUES

@@ -74,6 +74,8 @@ _SPEC_LIST: list[SettingSpec] = [
     _spec("job_lease_seconds", "int", 600, minimum=60, maximum=3600),
     _spec("job_max_attempts", "int", 3, minimum=1, maximum=10),
     _spec("version_refetch_max_attempts", "int", 2, minimum=0, maximum=10),
+    # 仓库页 ↑/↓ 排序按钮的长按阈值（毫秒）：按满该时长弹出「一次移动多位」面板。
+    _spec("repo_move_long_press_ms", "int", 300, minimum=100, maximum=2000),
     # ---------- GitHub 与网络 ----------
     _spec("github_oauth_client_id", "str", ""),
     _spec("github_oauth_client_secret", "secret", "", sensitive=True, secret=True),

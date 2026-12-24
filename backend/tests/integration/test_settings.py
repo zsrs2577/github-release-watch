@@ -28,6 +28,7 @@ EXPECTED_VALUE_KEYS = {
     "job_lease_seconds",
     "job_max_attempts",
     "version_refetch_max_attempts",
+    "repo_move_long_press_ms",
     "github_oauth_client_id",
     "github_oauth_scopes",
     "github_request_timeout_seconds",
@@ -75,6 +76,8 @@ def test_settings_response_structure(client, settings) -> None:
     assert set(body["values"].keys()) == EXPECTED_VALUE_KEYS
     assert set(body["defaults"].keys()) == EXPECTED_VALUE_KEYS
     assert body["values"]["repo_check_interval_minutes"] == 60
+    assert body["values"]["repo_move_long_press_ms"] == 300
+    assert body["defaults"]["repo_move_long_press_ms"] == 300
     assert body["values"]["baseline_entries"] == 10
     assert body["values"]["max_new_versions_per_run"] == 300
     assert body["values"]["default_channel"] == "stable"
@@ -263,6 +266,9 @@ def test_update_partial_keeps_other_values(client, settings) -> None:
         {"llm_api_key": ""},
         {"llm_api_key": 123},
         {"repo_check_interval_minutes": 60.5},
+        {"repo_move_long_press_ms": 50},
+        {"repo_move_long_press_ms": 2001},
+        {"repo_move_long_press_ms": 300.5},
         {"package_targets": []},
         {"package_targets": [{"label": "Bad", "platform": "linux", "arch": "mips"}]},
         {"package_targets": [{"label": "", "platform": "linux", "arch": "x64"}]},

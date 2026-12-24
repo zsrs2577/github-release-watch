@@ -132,6 +132,8 @@ export interface RotatePasswordResponse {
 
 export interface SettingsValues {
   repo_check_interval_minutes: number
+  /** 仓库页 ↑/↓ 排序按钮的长按阈值（毫秒）。 */
+  repo_move_long_press_ms: number
   repo_check_jitter_percent: number
   baseline_entries: number
   max_new_versions_per_run: number

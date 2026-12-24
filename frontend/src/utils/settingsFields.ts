@@ -57,6 +57,17 @@ export const settingGroups: SettingGroupDef[] = [
         description: '全局默认检查间隔，默认 60 分钟；仓库可单独覆盖（空值跟随全局）。',
       },
       {
+        key: 'repo_move_long_press_ms',
+        label: '排序按钮长按时长',
+        control: 'number',
+        min: 100,
+        max: 2000,
+        step: 50,
+        unit: '毫秒',
+        description:
+          '仓库页 ↑ / ↓ 排序按钮按住多久弹出「一次移动多位」面板，默认 300 毫秒；调大更不易误触，调小更快弹出。',
+      },
+      {
         key: 'repo_check_jitter_percent',
         label: '检查抖动比例',
         control: 'number',
