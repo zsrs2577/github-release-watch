@@ -50,6 +50,8 @@ class Repo(Base):
         ForeignKey("repo_groups.id", ondelete="SET NULL"), nullable=True, index=True
     )
     sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
+    # 全局自由排序：与分组无关，用于「自由排序」视角下用户自定义顺序。
+    free_sort_order: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     name: Mapped[str] = mapped_column(String(255), nullable=False)
     url: Mapped[str] = mapped_column(String(512), nullable=False, unique=True)
     owner: Mapped[str] = mapped_column(String(255), nullable=False)

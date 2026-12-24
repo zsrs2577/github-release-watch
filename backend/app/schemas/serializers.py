@@ -249,6 +249,7 @@ def repo_summary(db: Session, repo: Repo, values: dict[str, Any] | None = None) 
         "id": repo.id,
         "group_id": repo.group_id,
         "sort_order": int(repo.sort_order or 0),
+        "free_sort_order": int(repo.free_sort_order or 0),
         "name": repo.name,
         "url": repo.url,
         "owner": repo.owner,

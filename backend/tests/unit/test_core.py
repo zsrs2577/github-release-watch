@@ -338,8 +338,8 @@ def test_migrations_and_fts(tmp_path: Path) -> None:
     try:
         assert current_version(engine) == 0
         applied = apply_migrations(engine)
-        assert applied == [1, 2, 3, 4, 5, 6, 7, 8]
-        assert current_version(engine) == latest_version() == 8
+        assert applied == [1, 2, 3, 4, 5, 6, 7, 8, 9]
+        assert current_version(engine) == latest_version() == 9
         assert apply_migrations(engine) == []
         # FTS5 trigram 可用
         from sqlalchemy import text

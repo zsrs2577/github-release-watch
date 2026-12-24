@@ -87,6 +87,29 @@ def _next_repo_sort_order(db: Session, group_id: int) -> int:
     return (int(current) + 1) if current is not None else 0
 
 
+def _next_free_sort_order(db: Session) -> int:
+    """新仓库追加到自由排序末尾（全局，与分组无关）。"""
+
+    current = db.execute(select(func.max(Repo.free_sort_order))).scalar()
+    return (int(current) + 1) if current is not None else 0
+
+
+def _compact_free_sort_order(db: Session, *, exclude_id: int | None = None) -> None:
+    """按当前顺序重排为 0..n-1，避免删除后留下空洞导致位置漂移。"""
+
+    rows = db.execute(
+        select(Repo).order_by(Repo.free_sort_order.asc(), Repo.id.asc())
+    ).scalars().all()
+    now = utcnow()
+    for order, item in enumerate(rows):
+        if item.id == exclude_id:
+            continue
+        if item.free_sort_order != order:
+            item.free_sort_order = order
+            item.updated_at = now
+    db.flush()
+
+
 def parse_github_url(url: Any) -> tuple[str, str, str]:
     """只接受 ``https://github.com/<owner>/<repo>``（可带尾部 / 或 .git）。"""
 
@@ -139,6 +162,8 @@ def list_repos(
     db: Session = Depends(get_db),
 ) -> dict:
     values = settings_service.get_effective_values(db)
+    # 列表按组内顺序返回：「分组视角」直接用该顺序；「自由排序」由前端按
+    # free_sort_order 重排，两种视角互不干扰。
     repos = db.execute(
         select(Repo).order_by(Repo.sort_order.asc(), Repo.id.asc())
     ).scalars().all()
@@ -169,6 +194,7 @@ def create_repo(
         repo=repo_name,
         group_id=group.id,
         sort_order=_next_repo_sort_order(db, group.id),
+        free_sort_order=_next_free_sort_order(db),
         channel=payload.channel or str(values.get("default_channel", "stable")),
         source_strategy=payload.source_strategy or str(values.get("default_source_strategy", "auto")),
         interval_minutes=payload.interval_minutes,
@@ -280,6 +306,46 @@ def move_repo(
             "group_id": repo.group_id,
             "position": target_index + 1,
         },
+        ip=ip,
+        session_id=prefix,
+    )
+    db.commit()
+    return {"moved": True, "repo_id": repo.id, "position": target_index + 1}
+
+
+@router.post("/{repo_id}/free-move")
+def free_move_repo(
+    repo_id: int,
+    payload: RepoMoveRequest,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> dict:
+    """自由排序视角下的上移/下移：忽略分组，按全局顺序调整。"""
+
+    ip, prefix = audit_context(request)
+    repo = _get_repo(db, repo_id)
+    siblings = db.execute(
+        select(Repo).order_by(Repo.free_sort_order.asc(), Repo.id.asc())
+    ).scalars().all()
+    current_index = next((index for index, item in enumerate(siblings) if item.id == repo.id), None)
+    if current_index is None:
+        raise AppError(404, "NOT_FOUND", "仓库不存在")
+    delta = -1 if payload.direction == "up" else 1
+    target_index = current_index + delta
+    if target_index < 0 or target_index >= len(siblings):
+        return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    siblings.insert(target_index, siblings.pop(current_index))
+    now = utcnow()
+    for order, item in enumerate(siblings):
+        if item.free_sort_order != order:
+            item.free_sort_order = order
+            item.updated_at = now
+    audit_service.audit_event(
+        db,
+        "repo.free_move",
+        result="success",
+        target=repo.url,
+        detail={"direction": payload.direction, "position": target_index + 1},
         ip=ip,
         session_id=prefix,
     )
@@ -424,6 +490,8 @@ def delete_repo(
     target = repo.url
     db.delete(repo)
     db.flush()
+    # 删除后压缩自由排序，避免后续上移/下移出现跳位。
+    _compact_free_sort_order(db)
     audit_service.audit_event(
         db,
         "repo.delete",

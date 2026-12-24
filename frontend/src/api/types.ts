@@ -304,6 +304,7 @@ export interface RepoSummary {
   id: number
   group_id: number | null
   sort_order: number
+  free_sort_order: number
   name: string
   url: string
   owner: string
