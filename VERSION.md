@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.43.0**（dev 分支，0.43.0 开发线起点）
+当前版本：**0.43.1**（dev-dev 分支，0.43.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -33,7 +33,7 @@
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
 > 风险标记、置信度只衡量审核忠实度；0.24.2 发布说明为空壳时改用 commit 描述补充审核；0.25.2 安装包
-> 挑选与仓库简介；`dev-dev` 从 `0.43.1` 继续本地步进（不推送）。
+> 挑选与仓库简介；`dev-dev` 从 `0.43.2` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -114,6 +114,21 @@
 ## 版本变更记录
 
 ### 0.43.x（当前开发线）
+
+- **0.43.1**（dev-dev）：**0.43.0 发布验证与 tag/commit 说明兜底实测**。
+
+  · `dev` 0.43.0 已推送（`29e4ea6`）；GitHub Actions 运行 `51529382512` 成功；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.43.0` digest 为
+    `sha256:6c3a5c1f721d1707a98b4dcf1430982e29e349fc2dc33e056868c138d5299713`；
+  · 测试容器升级 0.43.0：`/healthz` 0.43.0、healthy；
+  · 真实 GitHub 端到端验证（临时实例 0.43.0 + 真实 OAuth token）：
+    `RoutineMiku/apkstart v0.5.4`（仅 tag 无 release）首次抓取得到 `raw_body` 424 字符、
+    `body_source=commit`、`has_body=true`，正文为 `fix(ci): 让缩放换算测试可在无 Electron
+    二进制的 CI 环境运行…`；`biliup/biliup v1.1.9`（release body 为空）得到 `raw_body` 392
+    字符、`body_source=commit`、`has_body=true`，正文为 `Refactor models and context for
+    streamer separation…`，与 GitHub 页面显示一致；
+  · 存量「正文为空」失败记录恢复路径由集成测试覆盖；
+  · 后端 232 项测试、前端 type-check/build 通过；版本 0.43.1。
 
 - **0.43.0**（dev）：**结束 0.42.x 开发线，合并 dev-dev 并进入 0.43.0**。
 
