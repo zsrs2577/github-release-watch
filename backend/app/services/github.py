@@ -36,6 +36,9 @@ _COMMIT_URL_RE = re.compile(
 _FULL_CHANGELOG_RE = re.compile(r"\bfull\s+changelog\b\s*:?", re.IGNORECASE)
 _COMMIT_CONTEXT_MAX_COMMITS = 30
 _COMMIT_CONTEXT_MAX_CHARS = 12_000
+_RELEASE_TAG_URL_RE = re.compile(r"/releases/tag/([^/?#]+)")
+_TAG_BODY_MAX_CHARS = 20_000
+_TAG_BODY_TRUNCATE_SUFFIX = "\n\n…（正文过长，已截断）"
 
 
 class UpstreamError(Exception):
@@ -829,6 +832,108 @@ def fetch_commit_context(
         return None
     finally:
         client.close()
+
+
+def tag_name_from_source(source_url: str | None, version: str) -> str:
+    """从 release 页面链接还原真实 tag 名；缺失时退回版本号。"""
+
+    match = _RELEASE_TAG_URL_RE.search(source_url or "")
+    if match:
+        tag = unquote(match.group(1)).strip()
+        if tag:
+            return tag
+    return version
+
+
+def _truncate_tag_body(text: str) -> str:
+    text = text.strip()
+    if len(text) <= _TAG_BODY_MAX_CHARS:
+        return text
+    keep = _TAG_BODY_MAX_CHARS - len(_TAG_BODY_TRUNCATE_SUFFIX)
+    return text[:keep].rstrip() + _TAG_BODY_TRUNCATE_SUFFIX
+
+
+def _commit_message_from_payload(data: Any) -> str | None:
+    if not isinstance(data, dict):
+        return None
+    commit = data.get("commit")
+    if not isinstance(commit, dict):
+        return None
+    message = str(commit.get("message") or "").strip()
+    return message or None
+
+
+def fetch_tag_commit_message(
+    client: httpx.Client,
+    owner: str,
+    repo: str,
+    tag: str,
+    *,
+    token: str | None,
+    api_base: str,
+    retries: int,
+) -> str | None:
+    """抓取 tag 对应 commit message（GitHub 页面在 release 正文为空时展示的文字）。
+
+    优先用 ``/commits/{tag}`` 一次拿到 commit 说明；当 commit 说明为空或过短时，
+    再检查是否为 annotated tag，尝试读取 tag 对象自身的 message。
+    """
+
+    headers = auth_headers(token)
+    tag_ref = quote(tag, safe="")
+    message: str | None = None
+    response = request_http(
+        client,
+        "GET",
+        f"{api_base}/repos/{owner}/{repo}/commits/{tag_ref}",
+        retries=retries,
+        headers=headers,
+        accept_statuses=(404, 409, 422),
+    )
+    if response.status_code == 200:
+        try:
+            message = _commit_message_from_payload(response.json())
+        except ValueError:
+            message = None
+    if message is None or len(message) < 20:
+        try:
+            ref_response = request_http(
+                client,
+                "GET",
+                f"{api_base}/repos/{owner}/{repo}/git/ref/tags/{tag_ref}",
+                retries=retries,
+                headers=headers,
+                accept_statuses=(404,),
+            )
+            tag_message: str | None = None
+            if ref_response.status_code == 200:
+                payload = ref_response.json()
+                target = payload.get("object") if isinstance(payload, dict) else None
+                if (
+                    isinstance(target, dict)
+                    and target.get("type") == "tag"
+                    and target.get("sha")
+                ):
+                    tag_response = request_http(
+                        client,
+                        "GET",
+                        f"{api_base}/repos/{owner}/{repo}/git/tags/{target['sha']}",
+                        retries=retries,
+                        headers=headers,
+                        accept_statuses=(404,),
+                    )
+                    if tag_response.status_code == 200:
+                        tag_payload = tag_response.json()
+                        if isinstance(tag_payload, dict):
+                            tag_message = str(tag_payload.get("message") or "").strip() or None
+            if tag_message and (message is None or len(tag_message) > len(message)):
+                message = tag_message
+        except (ValueError, UpstreamError):
+            # annotated tag 读取失败不影响已拿到的 commit 说明
+            pass
+    if not message:
+        return None
+    return _truncate_tag_body(message)
 
 
 def discover_atom(
