@@ -48,6 +48,13 @@ export function formatRelative(value: string | null | undefined, now: number = D
   return diff >= 0 ? `${formatDurationMs(diff)}后` : `${formatDurationMs(diff)}前`
 }
 
+/** 紧凑日期：月-日 时:分，用于仓库卡片等空间有限的位置。 */
+export function formatDateTimeShort(value: string | null | undefined, fallback = EMPTY): string {
+  if (!value) return fallback
+  const parsed = dayjs(value)
+  return parsed.isValid() ? parsed.format('MM-DD HH:mm') : fallback
+}
+
 export function formatRunDuration(startedAt: string, finishedAt: string | null): string {
   if (!finishedAt) return '进行中'
   const start = dayjs(startedAt)

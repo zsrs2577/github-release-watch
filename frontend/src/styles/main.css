@@ -1140,6 +1140,51 @@ button {
   display: inline;
 }
 
+.repo-info-row .info-value--clamp {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.repo-info-row .info-value--aux {
+  margin-left: auto;
+  padding-left: 8px;
+  color: var(--color-text-muted);
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+/* 上次检查 / 下次检查 合并为一行，避免三行日期把卡片撑高或换行 */
+.repo-info-row--checks {
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-top: 2px;
+}
+
+.info-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 8px;
+  border: 1px solid var(--color-border);
+  border-radius: 999px;
+  background: #f8fafc;
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: nowrap;
+  cursor: default;
+}
+
+.info-chip-label {
+  color: var(--color-text-muted);
+}
+
+.info-chip-value {
+  font-variant-numeric: tabular-nums;
+}
+
 .repo-error {
   font-size: 12px;
   white-space: pre-wrap;
@@ -2725,5 +2770,64 @@ button {
   .quiet-sync-actions {
     align-items: flex-start;
     flex-direction: column;
+  }
+}
+
+/* ────
+ * 一次移动多位面板
+ * ────- */
+
+.move-steps-modal {
+  width: 360px;
+  max-width: calc(100vw - 32px);
+}
+
+.move-steps-field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+
+.move-steps-input {
+  width: 110px;
+}
+
+.move-steps-hint {
+  margin: 8px 0 0;
+}
+
+.move-steps-footer {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+/* 长按手势包裹层：保持按钮尺寸，并在按压期间给出进度提示 */
+.move-btn-wrap {
+  position: relative;
+  display: inline-flex;
+  border-radius: 6px;
+}
+
+.move-btn-wrap--pressing::after {
+  content: '';
+  position: absolute;
+  inset: -2px;
+  border-radius: 8px;
+  border: 2px solid var(--color-accent);
+  opacity: 0.55;
+  pointer-events: none;
+  animation: move-btn-press 1s linear forwards;
+}
+
+@keyframes move-btn-press {
+  from {
+    transform: scale(1.02);
+    opacity: 0.3;
+  }
+  to {
+    transform: scale(1.16);
+    opacity: 0.85;
   }
 }

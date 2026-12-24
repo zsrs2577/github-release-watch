@@ -17,6 +17,7 @@ import {
   NTabs,
 } from 'naive-ui'
 import PageHeader from '../components/PageHeader.vue'
+import MoveStepsModal from '../components/MoveStepsModal.vue'
 import RepoCard from '../components/RepoCard.vue'
 import { iconsApi, repoGroupsApi, reposApi, settingsApi } from '../api/endpoints'
 import type {
@@ -41,6 +42,7 @@ import {
 const GITHUB_REPO_URL = /^https:\/\/github\.com\/[A-Za-z0-9-]+\/[A-Za-z0-9._-]+\/?$/
 const COLLAPSE_STORAGE_KEY = 'grw:repo-groups-collapsed'
 const VIEW_STORAGE_KEY = 'grw:repos-view'
+const MOVE_STEPS_STORAGE_KEY = 'grw:repo-move-steps'
 const ICON_MAX_BYTES = 512 * 1024
 const ICON_TYPES = new Set([
   'image/png',
@@ -88,6 +90,24 @@ function readStoredView(): RepoViewMode | null {
   }
 }
 
+/** 记住上次长按移动的位数（浏览器本地存储）。 */
+function readMoveSteps(): number {
+  try {
+    const stored = Number(localStorage.getItem(MOVE_STEPS_STORAGE_KEY))
+    return Number.isFinite(stored) && stored >= 1 && stored <= 500 ? Math.floor(stored) : 1
+  } catch {
+    return 1
+  }
+}
+
+function persistMoveSteps(steps: number): void {
+  try {
+    localStorage.setItem(MOVE_STEPS_STORAGE_KEY, String(steps))
+  } catch {
+    // 隐私模式等禁用存储时忽略
+  }
+}
+
 const router = useRouter()
 const route = useRoute()
 const now = useNow(30_000)
@@ -107,6 +127,15 @@ const checkingId = ref<number | null>(null)
 const togglingId = ref<number | null>(null)
 const deletingId = ref<number | null>(null)
 const movingRepoKey = ref<string | null>(null)
+
+/** 长按 ↑/↓ 打开的多步移动面板状态。 */
+const moveModalVisible = ref(false)
+const moveModalRepo = ref<RepoSummary | null>(null)
+const moveModalDirection = ref<'up' | 'down'>('up')
+const moveModalPosition = ref(1)
+const moveModalTotal = ref(1)
+const moveModalLoading = ref(false)
+const moveModalSteps = ref(readMoveSteps())
 
 const modalVisible = ref(false)
 const modalMode = ref<'create' | 'edit'>('create')
@@ -630,20 +659,61 @@ async function moveGroup(group: RepoGroupView, direction: -1 | 1): Promise<void>
   }
 }
 
-async function moveRepo(repo: RepoSummary, direction: 'up' | 'down'): Promise<void> {
+async function moveRepo(
+  repo: RepoSummary,
+  direction: 'up' | 'down',
+  steps = 1,
+): Promise<void> {
   if (movingRepoKey.value !== null) return
   movingRepoKey.value = `${repo.id}:${direction}`
   try {
     // 自由排序按全局顺序调整；分组视角仍按组内顺序调整。
     const result =
       viewMode.value === 'free'
-        ? await reposApi.freeMove(repo.id, direction)
-        : await reposApi.move(repo.id, direction)
+        ? await reposApi.freeMove(repo.id, direction, steps)
+        : await reposApi.move(repo.id, direction, steps)
     if (result.moved) await load(true)
   } catch (caught) {
     notifyError(caught)
   } finally {
     movingRepoKey.value = null
+  }
+}
+
+/** 判断某仓库在当前视角下的位置与总数（供多步移动面板展示上限）。 */
+function locateRepo(repo: RepoSummary): { position: number; total: number } {
+  if (viewMode.value === 'free') {
+    const index = flatRepos.value.findIndex((item) => item.id === repo.id)
+    return { position: index + 1, total: flatRepos.value.length }
+  }
+  const group = groupedRepos.value.find((item) => item.repos.some((r) => r.id === repo.id))
+  if (!group) return { position: 1, total: 1 }
+  const index = group.repos.findIndex((item) => item.id === repo.id)
+  return { position: index + 1, total: group.repos.length }
+}
+
+function openMoveModal(repo: RepoSummary, direction: 'up' | 'down'): void {
+  if (movingRepoKey.value !== null) return
+  const { position, total } = locateRepo(repo)
+  moveModalRepo.value = repo
+  moveModalDirection.value = direction
+  moveModalPosition.value = position
+  moveModalTotal.value = total
+  moveModalSteps.value = readMoveSteps()
+  moveModalVisible.value = true
+}
+
+async function confirmMoveSteps(steps: number): Promise<void> {
+  const repo = moveModalRepo.value
+  if (!repo) return
+  moveModalLoading.value = true
+  try {
+    persistMoveSteps(steps)
+    moveModalSteps.value = steps
+    await moveRepo(repo, moveModalDirection.value, steps)
+    moveModalVisible.value = false
+  } finally {
+    moveModalLoading.value = false
   }
 }
 
@@ -887,6 +957,7 @@ onMounted(() => {
             @edit="openEdit"
             @remove="handleDelete"
             @move="moveRepo"
+            @long-press-move="openMoveModal"
             @toggle-error="toggleError"
           />
         </div>
@@ -959,6 +1030,7 @@ onMounted(() => {
                 @edit="openEdit"
                 @remove="handleDelete"
                 @move="moveRepo"
+                @long-press-move="openMoveModal"
                 @toggle-error="toggleError"
               />
             </div>
@@ -968,6 +1040,16 @@ onMounted(() => {
         </template>
       </template>
     </template>
+
+    <MoveStepsModal
+      v-model:show="moveModalVisible"
+      :direction="moveModalDirection"
+      :position="moveModalPosition"
+      :total="moveModalTotal"
+      :default-steps="moveModalSteps"
+      :loading="moveModalLoading"
+      @confirm="confirmMoveSteps"
+    />
 
     <n-modal
       v-model:show="modalVisible"

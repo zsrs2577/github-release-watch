@@ -287,9 +287,17 @@ def move_repo(
     if current_index is None:
         raise AppError(404, "NOT_FOUND", "仓库不存在")
     delta = -1 if payload.direction == "up" else 1
-    target_index = current_index + delta
-    if target_index < 0 or target_index >= len(siblings):
-        return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    steps = max(1, int(payload.steps or 1))
+    if steps == 1:
+        # 单步：到边界即不动，保持原有体验。
+        target_index = current_index + delta
+        if target_index < 0 or target_index >= len(siblings):
+            return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    else:
+        # 多步：收敛到首/尾，越界时贴边。
+        target_index = min(max(current_index + delta * steps, 0), len(siblings) - 1)
+        if target_index == current_index:
+            return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
     siblings.insert(target_index, siblings.pop(current_index))
     now = utcnow()
     for order, item in enumerate(siblings):
@@ -303,6 +311,7 @@ def move_repo(
         target=repo.url,
         detail={
             "direction": payload.direction,
+            "steps": steps,
             "group_id": repo.group_id,
             "position": target_index + 1,
         },
@@ -331,9 +340,17 @@ def free_move_repo(
     if current_index is None:
         raise AppError(404, "NOT_FOUND", "仓库不存在")
     delta = -1 if payload.direction == "up" else 1
-    target_index = current_index + delta
-    if target_index < 0 or target_index >= len(siblings):
-        return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    steps = max(1, int(payload.steps or 1))
+    if steps == 1:
+        # 单步：到边界即不动，保持原有体验。
+        target_index = current_index + delta
+        if target_index < 0 or target_index >= len(siblings):
+            return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
+    else:
+        # 多步：收敛到首/尾，越界时贴边。
+        target_index = min(max(current_index + delta * steps, 0), len(siblings) - 1)
+        if target_index == current_index:
+            return {"moved": False, "repo_id": repo.id, "position": current_index + 1}
     siblings.insert(target_index, siblings.pop(current_index))
     now = utcnow()
     for order, item in enumerate(siblings):
@@ -345,7 +362,7 @@ def free_move_repo(
         "repo.free_move",
         result="success",
         target=repo.url,
-        detail={"direction": payload.direction, "position": target_index + 1},
+        detail={"direction": payload.direction, "steps": steps, "position": target_index + 1},
         ip=ip,
         session_id=prefix,
     )
