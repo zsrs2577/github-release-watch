@@ -338,7 +338,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 版本号规则重置兼容：仓库已有带发布时间的版本时，增量发现以发布时间为主（发布时间更新的版本即使语义版本更小也入库；无发布时间的旧 tag 不再参与增量发现），避免旧 `0.22.x` 压过当前 `v0.8.x`；`last_version`、`latest_release` 与版本时间线均按发布时间优先、无发布时间条目置后。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。
 - 失败任务按 `job_max_attempts` 重试（退避），最终失败写入 run error 与仓库 `last_error`。任务租约 10 分钟，重启后回收过期的 running 任务。
-- 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。
+- 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。空正文补全会优先使用 tag/commit 说明（`body_source=commit`）；批量空正文仓库中，已因正文为空失败的存量版本优先于新版本处理，每轮最多 50 条（匿名 API 8 条），避免旧失败记录被持续新增的空正文版本挤掉。
 - 失败审核（`audits.status=failed`）若错误属于已知可重试类型（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务重试耗尽后按 `review_auto_retry_enabled` 与 `review_auto_retry_max_rounds` 自动重新入队；自动重试成功后轮次清零，手动重审也会清零。
 - `source_strategy`：`auto`（默认）、`releases`、`tags`、`changelog`；`channel`：`stable` 过滤预发布，`any` 全部保留。
 - 手动检查：`POST /api/repos/{id}/check`；回填：`POST /api/repos/{id}/backfill`（elevate）重新拉取正文/补审缺失版本。

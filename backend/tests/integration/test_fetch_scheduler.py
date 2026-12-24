@@ -1754,3 +1754,55 @@ def test_empty_body_without_any_message_stays_empty(app_factory) -> None:
         release = db.query(Release).filter(Release.version == "v4.0.0").one()
         assert release.raw_body == ""
         assert release.body_source == "tags"
+
+
+def test_failed_missing_body_prioritized_over_new_empty_versions(app_factory) -> None:
+    """批量空正文仓库中，旧的失败版本必须优先于持续新增的空正文版本补正文。"""
+
+    versions = [f"v{i}.0.0" for i in range(1, 61)]
+    fake = FakeGitHub(
+        releases=[_release("v0.0.1", "")] + [_release(version, "") for version in versions],
+        commit_messages={
+            "v0.0.1": "fix: 旧失败版本正文",
+            **{version: f"feat: 新版本 {version}" for version in versions},
+        },
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    client.put("/api/settings", headers=headers, json={"version_refetch_max_attempts": 2})
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client, rid, "v0.0.1", raw_body="", body_source="tags", is_baseline=True
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        now = utcnow()
+        db.add(
+            Audit(
+                release_id=release_id,
+                status="failed",
+                error=fetcher.MISSING_BODY_ERROR_PREFIX + "自动重新获取 2 次后仍无正文，请人工处理",
+                created_at=now,
+                updated_at=now,
+            )
+        )
+        release = db.get(Release, release_id)
+        release.refetch_attempts = 2
+        release.refetch_attempted_at = now - timedelta(hours=2)
+        row = db.get(Repo, rid)
+        row.last_success_at = now - timedelta(minutes=5)
+        row.next_check_at = now + timedelta(hours=1)
+        db.flush()
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        target = db.get(Release, release_id)
+        assert target.raw_body == "fix: 旧失败版本正文"
+        assert target.body_source == "commit"
+        by_version = {item.version: item for item in db.query(Release).all()}
+        # 失败版本占 1 个名额，剩余 49 个给最新的新版本；最老的新版本本轮保持为空。
+        assert by_version["v60.0.0"].raw_body == "feat: 新版本 v60.0.0"
+        assert by_version["v60.0.0"].body_source == "commit"
+        assert by_version["v1.0.0"].raw_body == ""
+        assert by_version["v1.0.0"].body_source == "api"
