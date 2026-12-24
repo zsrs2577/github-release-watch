@@ -29,7 +29,10 @@ class FetchPermanentError(Exception):
 
 MISSING_BODY_ERROR_PREFIX = "正文为空："
 PACKAGES_BACKFILL_LIMIT = 3
-TAG_BODY_LOOKUP_LIMIT = 20
+# 大部分仓库单次抓取只会新增少量版本；批量空正文仓库（如 Chromium 构建）需要更大的
+# 单轮配额，否则旧的失败版本会长期轮不到。匿名 API 每小时仅 60 次，单独收紧。
+TAG_BODY_LOOKUP_LIMIT = 50
+TAG_BODY_LOOKUP_ANON_LIMIT = 8
 ABOUT_REFRESH_HOURS = about_service.ABOUT_REFRESH_HOURS
 
 
@@ -792,8 +795,9 @@ def resolve_missing_tag_bodies(
 ) -> int:
     """为 release 正文为空的版本补充 tag/commit 说明（GitHub 页面实际展示的文字）。
 
-    只在以下情况抓取：本轮新发现的版本、backfill 任务中的空正文版本、以及此前因
-    “正文为空”审核失败且已耗尽自动重试的版本。每轮最多处理 ``limit`` 条，避免 API 风暴。
+    只在以下情况抓取：此前因“正文为空”审核失败且已耗尽自动重试的版本、本轮新发现的
+    版本、backfill 任务中的空正文版本。失败版本优先，避免持续新增的空正文版本把配额占满，
+    导致旧失败记录永远轮不到。每轮最多处理 ``limit`` 条；匿名 API 进一步收紧。
     网络请求前释放写事务，与 ``fetch_commit_context`` 保持一致。
     """
 
@@ -803,37 +807,55 @@ def resolve_missing_tag_bodies(
     if not empty_versions:
         return 0
     rows = db.execute(
-        select(Release.version, Release.raw_body, Audit.status, Audit.error)
+        select(
+            Release.version,
+            Release.raw_body,
+            Release.refetch_attempted_at,
+            Audit.status,
+            Audit.error,
+        )
         .outerjoin(Audit, Audit.release_id == Release.id)
         .where(Release.repo_id == repo.id)
     ).all()
-    existing: dict[str, tuple[str, str | None, str]] = {}
-    for version, raw_body, audit_status, audit_error in rows:
+    existing: dict[str, tuple[str, str | None, str, datetime | None]] = {}
+    for version, raw_body, refetch_attempted_at, audit_status, audit_error in rows:
         existing[github.canon(version)] = (
             raw_body or "",
             audit_status,
             audit_error or "",
+            refetch_attempted_at,
         )
     new_candidates: list[github.RemoteVersion] = []
-    existing_candidates: list[github.RemoteVersion] = []
+    failed_candidates: list[tuple[datetime, github.RemoteVersion]] = []
+    backfill_candidates: list[github.RemoteVersion] = []
     for remote in empty_versions:
         row = existing.get(github.canon(remote.version))
         if row is None:
             new_candidates.append(remote)
             continue
-        body, audit_status, audit_error = row
+        body, audit_status, audit_error, attempted_at = row
         if body.strip():
             continue
         missing_body_failed = (
             audit_status == "failed" and audit_error.startswith(MISSING_BODY_ERROR_PREFIX)
         )
-        if backfill or missing_body_failed:
-            existing_candidates.append(remote)
-    if not new_candidates and not existing_candidates:
+        if missing_body_failed:
+            failed_candidates.append((attempted_at or datetime.min, remote))
+        elif backfill:
+            backfill_candidates.append(remote)
+    if not new_candidates and not failed_candidates and not backfill_candidates:
         return 0
-    new_candidates.sort(key=lambda item: github.ver_key(item.version), reverse=True)
-    existing_candidates.sort(key=lambda item: github.ver_key(item.version), reverse=True)
-    todo = (new_candidates + existing_candidates)[: max(0, int(limit))]
+    # 旧失败版本按上次尝试时间从早到晚轮转，保证多轮之后每个失败记录都能被处理。
+    failed_candidates.sort(
+        key=lambda item: (item[0], github.ver_key(item[1].version)),
+    )
+    failed = [item for _, item in failed_candidates]
+    new_candidates.sort(key=_recency_key, reverse=True)
+    backfill_candidates.sort(key=lambda item: github.ver_key(item.version), reverse=True)
+    effective_limit = max(0, int(limit))
+    if token is None:
+        effective_limit = min(effective_limit, TAG_BODY_LOOKUP_ANON_LIMIT)
+    todo = (failed + new_candidates + backfill_candidates)[:effective_limit]
     if not todo:
         return 0
     owner, repo_name = repo.owner, repo.repo
