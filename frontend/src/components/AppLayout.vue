@@ -39,7 +39,6 @@ const loggingOut = ref(false)
 const now = useNow(10_000)
 
 const elevatedActive = computed(() => isElevatedUntil(session.elevatedUntil, now.value))
-const pageTitle = computed(() => (typeof route.meta.title === 'string' ? route.meta.title : '总览'))
 
 const activeMenu = computed(() => {
   const active = route.meta.activeMenu
@@ -122,58 +121,55 @@ onMounted(() => {
 
 <template>
   <div class="app-layout">
-    <header class="app-topbar">
-      <div class="topbar-left">
-        <n-button
-          class="menu-toggle"
-          quaternary
-          circle
-          aria-label="打开导航菜单"
-          @click="drawerOpen = true"
-        >
-          <template #icon>
-            <n-icon><MenuOutline /></n-icon>
-          </template>
-        </n-button>
-        <router-link class="brand-link" to="/">
-          <app-brand-icon :size="26" />
-          <span class="brand-name">GitHub Release Watch</span>
-        </router-link>
-        <span class="topbar-page-title">{{ pageTitle }}</span>
-      </div>
-      <div class="topbar-right">
-        <n-tag v-if="elevatedActive" type="success" size="small" :bordered="false">
-          已二次验证 · 有效至 {{ formatTime(session.elevatedUntil) }}
-        </n-tag>
-        <n-tag v-else type="default" size="small" :bordered="false">敏感操作需 TOTP</n-tag>
-        <span class="version-info">
-          前端 v{{ app.frontendVersion }} · 后端 v{{ app.backendVersion || '—' }}
-        </span>
-        <n-button quaternary size="small" :loading="loggingOut" @click="handleLogout">
-          <template #icon>
-            <n-icon><LogOutOutline /></n-icon>
-          </template>
-          <span class="logout-label">退出登录</span>
-        </n-button>
-      </div>
+    <!-- 窄屏专用：左侧栏隐藏后，仍需要一个入口打开导航抽屉。 -->
+    <header class="app-mobilebar">
+      <n-button quaternary circle size="small" aria-label="打开导航菜单" @click="drawerOpen = true">
+        <template #icon>
+          <n-icon><MenuOutline /></n-icon>
+        </template>
+      </n-button>
+      <router-link class="brand-link" to="/">
+        <app-brand-icon :size="22" />
+        <span class="brand-name">GitHub Release Watch</span>
+      </router-link>
+      <n-tag v-if="elevatedActive" type="success" size="small" :bordered="false">已二次验证</n-tag>
     </header>
 
     <div class="app-body">
       <aside class="app-sider">
         <div class="sider-header">
-          <div class="sider-brand"><app-brand-icon :size="22" /><span>GitHub Release Watch</span></div>
+          <div class="sider-brand-row">
+            <router-link class="brand-link" to="/">
+              <app-brand-icon :size="26" />
+              <span class="brand-name">GitHub Release Watch</span>
+            </router-link>
+          </div>
           <div class="sider-subtitle">版本监控与中文审核整理</div>
         </div>
         <div class="sider-menu">
           <n-menu :options="menuOptions" :value="activeMenu" @update:value="handleMenuSelect" />
         </div>
         <div class="sider-footer">
-          <div class="sider-meta">前端 <code>v{{ app.frontendVersion }}</code></div>
-          <div class="sider-meta">后端 <code>v{{ app.backendVersion || '—' }}</code></div>
-          <div class="sider-meta sider-elevate" :class="{ 'is-elevated': elevatedActive }">
-            <template v-if="elevatedActive">二次验证有效至 {{ formatTime(session.elevatedUntil) }}</template>
-            <template v-else>尚未通过二次验证</template>
+          <div class="sider-status">
+            <n-tag v-if="elevatedActive" type="success" size="small" :bordered="false">
+              已二次验证 · 至 {{ formatTime(session.elevatedUntil) }}
+            </n-tag>
+            <n-tag v-else type="default" size="small" :bordered="false">敏感操作需 TOTP</n-tag>
           </div>
+          <div class="sider-meta">前端 <code>v{{ app.frontendVersion }}</code> · 后端 <code>v{{ app.backendVersion || '—' }}</code></div>
+          <n-button
+            class="sider-logout"
+            quaternary
+            size="small"
+            block
+            :loading="loggingOut"
+            @click="handleLogout"
+          >
+            <template #icon>
+              <n-icon><LogOutOutline /></n-icon>
+            </template>
+            <span class="logout-label">退出登录</span>
+          </n-button>
         </div>
       </aside>
 

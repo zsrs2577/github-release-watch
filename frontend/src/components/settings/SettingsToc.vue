@@ -39,10 +39,10 @@ const targets = computed<TocTarget[]>(() => {
 })
 
 function getScrollOffset(): number {
-  const topbarHeight = Number.parseFloat(getComputedStyle(document.documentElement).getPropertyValue('--topbar-height')) || 56
+  // 布局改为纯左侧栏后不再有横向顶栏，只需要考虑吸顶的工具条。
   const toolbar = document.querySelector<HTMLElement>('.settings-toolbar')
   const toolbarHeight = toolbar?.getBoundingClientRect().height ?? 0
-  return topbarHeight + toolbarHeight + 28
+  return toolbarHeight + 36
 }
 
 function updateActive(): void {
@@ -142,9 +142,9 @@ onBeforeUnmount(() => {
 <style scoped>
 .settings-toc {
   position: sticky;
-  top: calc(var(--topbar-height) + 20px);
+  top: 20px;
   align-self: start;
-  max-height: calc(100vh - var(--topbar-height) - 40px);
+  max-height: calc(100vh - 40px);
   overflow-y: auto;
   padding: 14px 10px 12px;
   border: 1px solid var(--color-border);
