@@ -29,6 +29,7 @@ class FetchPermanentError(Exception):
 
 MISSING_BODY_ERROR_PREFIX = "正文为空："
 PACKAGES_BACKFILL_LIMIT = 3
+TAG_BODY_LOOKUP_LIMIT = 20
 ABOUT_REFRESH_HOURS = about_service.ABOUT_REFRESH_HOURS
 
 
@@ -778,6 +779,105 @@ def record_fetch_failure(
     return run
 
 
+def resolve_missing_tag_bodies(
+    db: Session,
+    runtime: Any,
+    repo: Repo,
+    discovery: github.FetchDiscovery,
+    values: dict[str, Any],
+    *,
+    backfill: bool,
+    token: str | None = None,
+    limit: int = TAG_BODY_LOOKUP_LIMIT,
+) -> int:
+    """为 release 正文为空的版本补充 tag/commit 说明（GitHub 页面实际展示的文字）。
+
+    只在以下情况抓取：本轮新发现的版本、backfill 任务中的空正文版本、以及此前因
+    “正文为空”审核失败且已耗尽自动重试的版本。每轮最多处理 ``limit`` 条，避免 API 风暴。
+    网络请求前释放写事务，与 ``fetch_commit_context`` 保持一致。
+    """
+
+    empty_versions = [
+        remote for remote in discovery.versions if not (remote.raw_body or "").strip()
+    ]
+    if not empty_versions:
+        return 0
+    rows = db.execute(
+        select(Release.version, Release.raw_body, Audit.status, Audit.error)
+        .outerjoin(Audit, Audit.release_id == Release.id)
+        .where(Release.repo_id == repo.id)
+    ).all()
+    existing: dict[str, tuple[str, str | None, str]] = {}
+    for version, raw_body, audit_status, audit_error in rows:
+        existing[github.canon(version)] = (
+            raw_body or "",
+            audit_status,
+            audit_error or "",
+        )
+    new_candidates: list[github.RemoteVersion] = []
+    existing_candidates: list[github.RemoteVersion] = []
+    for remote in empty_versions:
+        row = existing.get(github.canon(remote.version))
+        if row is None:
+            new_candidates.append(remote)
+            continue
+        body, audit_status, audit_error = row
+        if body.strip():
+            continue
+        missing_body_failed = (
+            audit_status == "failed" and audit_error.startswith(MISSING_BODY_ERROR_PREFIX)
+        )
+        if backfill or missing_body_failed:
+            existing_candidates.append(remote)
+    if not new_candidates and not existing_candidates:
+        return 0
+    new_candidates.sort(key=lambda item: github.ver_key(item.version), reverse=True)
+    existing_candidates.sort(key=lambda item: github.ver_key(item.version), reverse=True)
+    todo = (new_candidates + existing_candidates)[: max(0, int(limit))]
+    if not todo:
+        return 0
+    owner, repo_name = repo.owner, repo.repo
+    # 网络阶段不得持有 SQLite 写事务。
+    db.commit()
+    proxy = github.resolve_proxy(values, repo)
+    timeout = float(values.get("github_request_timeout_seconds", 20))
+    retries = int(values.get("github_request_retries", 2))
+    api_base = runtime.config.github_api_base.rstrip("/")
+    client = github.build_http_client(
+        runtime, proxy=proxy, timeout=timeout, interval=github.request_interval(values)
+    )
+    resolved = 0
+    try:
+        for remote in todo:
+            tag = github.tag_name_from_source(remote.source_url, remote.version)
+            try:
+                message = github.fetch_tag_commit_message(
+                    client,
+                    owner,
+                    repo_name,
+                    tag,
+                    token=token,
+                    api_base=api_base,
+                    retries=retries,
+                )
+            except github.UpstreamError as exc:
+                logger.warning(
+                    "版本 %s 的 tag/commit 说明获取失败：%s",
+                    remote.version,
+                    str(exc)[:200],
+                )
+                continue
+            if message:
+                remote.raw_body = message
+                remote.body_source = "commit"
+                resolved += 1
+    finally:
+        client.close()
+    if resolved:
+        logger.info("仓库 %s/%s 本轮补充 %d 条 tag/commit 说明", owner, repo_name, resolved)
+    return resolved
+
+
 def execute_fetch_job(runtime: Any, job_id: int) -> None:
     """执行已领取的 fetch_repo 任务；异常交由调度器统一处理重试/失败。"""
 
@@ -821,6 +921,15 @@ def execute_fetch_job(runtime: Any, job_id: int) -> None:
         if discovery.auth_failed:
             # Releases/Tags API 带 token 返回 401：匿名 API 已在本轮回退，清理失效授权供后续使用。
             github_oauth.invalidate_access_token(db, runtime)
+        resolve_missing_tag_bodies(
+            db,
+            runtime,
+            repo,
+            discovery,
+            values,
+            backfill=backfill,
+            token=token,
+        )
         process_fetch_result(
             db,
             runtime,

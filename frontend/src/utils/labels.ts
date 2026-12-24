@@ -162,6 +162,7 @@ export const bodySourceLabels: Record<string, string> = {
   atom: 'Atom 回退',
   changelog: 'CHANGELOG',
   tags: 'Tags（无正文）',
+  commit: 'Tag/Commit 说明',
   none: '无正文',
 }
 

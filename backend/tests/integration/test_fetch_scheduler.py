@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import html
 import json
+import re
 import sqlite3
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 import httpx
 
@@ -77,6 +79,8 @@ class FakeGitHub:
         fail_user: bool = False,
         slow_repos: set[str] | None = None,
         about: dict[str, Any] | None = None,
+        commit_messages: dict[str, str] | None = None,
+        tag_messages: dict[str, str] | None = None,
     ) -> None:
         self.releases = releases or []
         self.tags = tags if tags is not None else []
@@ -92,11 +96,16 @@ class FakeGitHub:
         self.fail_user = fail_user
         self.slow_repos = slow_repos or set()
         self.about = about
+        # tag / 版本 → commit message（模拟 /commits/{ref} 返回）
+        self.commit_messages = commit_messages or {}
+        # tag → annotated tag message（模拟 /git/ref/tags + /git/tags 返回）
+        self.tag_messages = tag_messages or {}
         self.requests: list[str] = []
         self.git_calls: list[str] = []
         self.auth_headers: list[str | None] = []
         self.release_api_calls = 0
         self.tag_api_calls = 0
+        self.tag_message_calls = 0
 
     # -- HTTP -----------------------------------------------------------
     def handler(self, request: httpx.Request) -> httpx.Response:
@@ -140,6 +149,57 @@ class FakeGitHub:
                 if self.fail_user:
                     return httpx.Response(500, json={"message": "user failure"})
                 return httpx.Response(200, json={"login": "octocat", "avatar_url": None})
+            commit_match = re.match(r"^/repos/[^/]+/[^/]+/commits/(.+)$", path)
+            if commit_match:
+                self.tag_message_calls += 1
+                ref = unquote(commit_match.group(1))
+                message = self.commit_messages.get(ref)
+                if message is None:
+                    return httpx.Response(404, json={"message": "Not Found"})
+                return httpx.Response(
+                    200,
+                    json={
+                        "sha": f"{abs(hash(ref)):040x}"[:40],
+                        "commit": {
+                            "message": message,
+                            "author": {"date": "2026-12-01T10:00:00Z"},
+                        },
+                    },
+                )
+            ref_match = re.match(r"^/repos/[^/]+/[^/]+/git/ref/tags/(.+)$", path)
+            if ref_match:
+                self.tag_message_calls += 1
+                tag = unquote(ref_match.group(1))
+                if tag in self.tag_messages:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "ref": f"refs/tags/{tag}",
+                            "object": {"type": "tag", "sha": "a" * 40, "url": ""},
+                        },
+                    )
+                if tag in self.commit_messages:
+                    return httpx.Response(
+                        200,
+                        json={
+                            "ref": f"refs/tags/{tag}",
+                            "object": {"type": "commit", "sha": "b" * 40, "url": ""},
+                        },
+                    )
+                return httpx.Response(404, json={"message": "Not Found"})
+            tag_obj_match = re.match(r"^/repos/[^/]+/[^/]+/git/tags/([0-9a-f]+)$", path)
+            if tag_obj_match:
+                if tag_obj_match.group(1) == "a" * 40:
+                    for message in self.tag_messages.values():
+                        return httpx.Response(
+                            200,
+                            json={
+                                "tag": "annotated",
+                                "message": message,
+                                "object": {"type": "commit", "sha": "b" * 40},
+                            },
+                        )
+                return httpx.Response(404, json={"message": "Not Found"})
             if self.about is not None and path.count("/") == 3:
                 return httpx.Response(200, json=self.about)
             return httpx.Response(404, json={"message": "not found"})
@@ -1542,3 +1602,155 @@ def test_scheduler_about_refresh_failure_backs_off_for_a_day(app_factory) -> Non
         assert row is not None
         assert row.about_fetched_at < utcnow() - timedelta(hours=24)
         assert db.query(Run).count() == 0
+
+
+# ─────
+# tag/commit 说明兜底正文
+# ─────
+
+
+def test_tag_only_version_gets_commit_message_body(app_factory) -> None:
+    """只有 tag、没有 release 的版本：用 tag 对应 commit message 补正文并自动审核。"""
+
+    fake = FakeGitHub(
+        releases=[],
+        git_tags=["v0.5.3", "v0.5.4"],
+        commit_messages={
+            "v0.5.3": "chore: 上一个版本",
+            "v0.5.4": "fix(ci): 让缩放换算测试可在无 Electron 二进制的 CI 环境运行\n\n"
+            "CI 用 ELECTRON_SKIP_BINARY_DOWNLOAD=1 + npm ci，node_modules/electron 没有 path.txt。",
+        },
+    )
+    llm = LlmStub(text="修复 CI 环境下的缩放换算测试")
+    client, settings = _open_github(
+        app_factory, fake, llm_transport=httpx.MockTransport(llm.handler)
+    )
+    headers = auth_headers(login(client, settings))
+    _configure_llm(client, headers)
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    assert client.app.state.scheduler.tick(wait=True) >= 1
+    run = _runs(client)[0]
+    assert run.status == "success"
+    assert run.route in ("git", "api+git")
+    with client.app.state.runtime.session() as db:
+        by_version = {r.version: r for r in db.query(Release).all()}
+        latest = by_version["v0.5.4"]
+        assert latest.raw_body.startswith("fix(ci): 让缩放换算测试可在无 Electron 二进制的 CI 环境运行")
+        assert latest.body_source == "commit"
+        assert "node_modules/electron 没有 path.txt" in latest.raw_body
+        assert latest.raw_hash
+        audit = db.query(Audit).filter(Audit.release_id == latest.id).one_or_none()
+        assert audit is not None
+        assert audit.status in ("draft", "approved")
+    meta = json.loads(run.meta_json)
+    assert meta["audit"]["skipped_no_body"] == []
+
+
+def test_release_with_empty_body_falls_back_to_commit_message(app_factory) -> None:
+    """有 release 但正文为空（如 biliup v1.1.9）：补 commit message 作为正文。"""
+
+    fake = FakeGitHub(
+        releases=[_release("v1.1.9", "")],
+        git_tags=["v1.1.9"],
+        commit_messages={"v1.1.9": "Refactor models and context for streamer separation\n\nSplit LiveStreamer and UploadStreamer models."},
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        release = db.query(Release).filter(Release.version == "v1.1.9").one()
+        assert release.raw_body.startswith("Refactor models and context")
+        assert release.body_source == "commit"
+        assert release.refetch_attempts == 0
+
+
+def test_annotated_tag_message_preferred_over_short_commit(app_factory) -> None:
+    """annotated tag 的 tag message 比 commit 标题更完整时优先使用。"""
+
+    fake = FakeGitHub(
+        releases=[],
+        git_tags=["v2.0.0"],
+        commit_messages={"v2.0.0": "v2.0.0"},
+        tag_messages={
+            "v2.0.0": "v2.0.0 正式版\n\n- 重构了数据模型与上下文管理\n- 修复流媒体分离后的上传回归"
+        },
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        release = db.query(Release).filter(Release.version == "v2.0.0").one()
+        assert "重构了数据模型与上下文管理" in release.raw_body
+        assert release.body_source == "commit"
+
+
+def test_failed_missing_body_version_recovers_on_backfill(app_factory) -> None:
+    """此前因正文为空审核失败（重试耗尽）的版本：下一轮抓取自动补正文并重置计数。"""
+
+    fake = FakeGitHub(
+        releases=[],
+        git_tags=["v3.0.0"],
+        commit_messages={"v3.0.0": "feat: 恢复正文的提交说明\n\n详细信息在此。"},
+    )
+    llm = LlmStub(text="恢复正文后的审核结果")
+    client, settings = _open_github(
+        app_factory, fake, llm_transport=httpx.MockTransport(llm.handler)
+    )
+    headers = auth_headers(login(client, settings))
+    _configure_llm(client, headers)
+    client.put("/api/settings", headers=headers, json={"version_refetch_max_attempts": 0})
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client, rid, "v3.0.0", raw_body="", body_source="tags", is_baseline=True
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        now = utcnow()
+        audit = Audit(
+            release_id=release_id,
+            status="failed",
+            error=fetcher.MISSING_BODY_ERROR_PREFIX + "自动重新获取 2 次",
+            created_at=now,
+            updated_at=now,
+        )
+        db.add(audit)
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow()
+        db.flush()
+    with runtime.session() as db:
+        job, _created = fetcher.jobs.enqueue_fetch(db, rid, "backfill", backfill=True)
+        assert job is not None
+    client.app.state.scheduler.tick(wait=True)
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body.startswith("feat: 恢复正文的提交说明")
+        assert release.body_source == "commit"
+        assert release.refetch_attempts == 0
+        audit = db.query(Audit).filter(Audit.release_id == release_id).one()
+        assert audit.status == "draft"
+
+
+def test_empty_body_without_any_message_stays_empty(app_factory) -> None:
+    """GitHub 侧完全没有 tag/commit 说明时保持空正文，不误写占位文本。"""
+
+    fake = FakeGitHub(releases=[], git_tags=["v4.0.0"], commit_messages={})
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        release = db.query(Release).filter(Release.version == "v4.0.0").one()
+        assert release.raw_body == ""
+        assert release.body_source == "tags"

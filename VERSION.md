@@ -1,6 +1,6 @@
 # 版本更新文件
 
-当前版本：**0.42.0**（dev 分支，0.42.0 开发线起点）
+当前版本：**0.42.2**（dev-dev 分支，0.42.x 开发线）
 
 > 本文件的版本管理规则继承自同作者的 Self-Live-Recorder 与
 > Self-Bilibili-Follow-And-Favorite 项目（三位版本号 / 开发线 /
@@ -33,7 +33,7 @@
 > 清洗保留安全 CSS 颜色，`0.22.2` 详情页改为原路返回并保持待审/搜索/运行列表筛选状态），版本号
 > 提升至 `0.23.0` 并推送远端触发 GitHub Actions；GHCR 镜像公开可匿名拉取；0.23.2 自动通过忽略项目
 > 风险标记、置信度只衡量审核忠实度；0.24.2 发布说明为空壳时改用 commit 描述补充审核；0.25.2 安装包
-> 挑选与仓库简介；`dev-dev` 从 `0.42.1` 继续本地步进（不推送）。
+> 挑选与仓库简介；`dev-dev` 从 `0.42.3` 继续本地步进（不推送）。
 > 推送 `dev` / `main`、触发/等待 CI/CD、拉取镜像替换本地容器为**已获长期授权的固定工作流，不再逐次
 > 确认**（见 `AGENTS.md`、`docs/DEVELOPMENT.md` 8.3）；本次推送依据用户「审核如果是固定且已知的失败，要自动重试、
 > 不能等」「分析并修复 12-19 抓取失败」「空白版本需有重试上限后转人工审核、不得自动通过」以及
@@ -114,6 +114,37 @@
 ## 版本变更记录
 
 ### 0.42.x（当前开发线）
+
+- **0.42.2**（dev-dev）：**修复 Tag-only / 空 Release 正文获取失效（GitHub 页面有字但系统取不到）**。
+
+  · 根因：GitHub 在 release 正文为空时（只有 tag 或 release body 为空）页面展示的是该 tag 对应
+    的 commit message；此前发现链路只读 release body/atom/CHANGELOG，空正文会反复重取同一结果，
+    重试耗尽后转人工失败；
+  · `github.fetch_tag_commit_message`：调用 `GET /repos/{owner}/{repo}/commits/{tag}` 取 commit
+    message；commit 说明为空或过短时再查 annotated tag 的 `git/ref/tags` + `git/tags`，优先更完整的
+    tag message；正文截断到 20,000 字符；
+  · `fetcher.resolve_missing_tag_bodies`：在版本发现后、入库前为空正文版本补抓 tag/commit 说明，
+    写入 `raw_body` 并标记 `body_source=commit`；每轮最多 20 条，网络请求前释放 SQLite 写事务；
+    覆盖新版本、`backfill` 任务以及此前因「正文为空」审核失败（重试耗尽）的版本，存量失败记录
+    在下一轮定时抓取或「重新获取正文」后自动恢复并重新入审核；GitHub 侧确实没有任何说明时保持为空；
+  · 前端正文来源新增「Tag/Commit 说明」；文档更新 `body_source` 枚举；
+  · 新增 10 项测试（unit + integration，覆盖 tag-only、空 body release、annotated tag、失败恢复、
+    无说明保持空、截断、特殊 tag 名转义）；真实 GitHub 验证两个反馈链接的正文均可取到；
+  · 后端 232 项测试、前端 type-check/build 通过。
+
+- **0.42.1**（dev-dev）：**0.42.0 发布验证与禁止审核时段实测**。
+
+  · `dev` 0.42.0 已推送（`d51b38f`）；GitHub Actions 运行 `51395154541` 成功；GHCR 镜像
+    `ghcr.io/zsrs2577/github-release-watch:0.42.0` digest 为
+    `sha256:85d7d5e88f172f582c8a819d77c677e3fd00d0880fc1232605b7a03dc56d2e62`；
+  · 测试容器已升级 0.42.0：`/healthz` 0.42.0、healthy、日志 0 错误；
+  · 线上实测：`/api/settings` 的 `meta.timezone` 返回 Asia/Shanghai、UTC+08:00、
+    与容器一致；设置页显示「时区：Asia/Shanghai（UTC+08:00）· 当前 … · 当前允许审核」，
+    编辑器 7 天卡片齐全；
+  · 线上保存往返：开启开关 + 周一 00:00:00–08:00:00 保存成功，`/api/settings` 回读一致，
+    `/api/status` 的 `scheduler.llm_quiet_hours` 同步为 `enabled=true`、`timezone=Asia/Shanghai`；
+    随后恢复为关闭并清空时段，回读确认已复原；
+  · 后端 222 项测试、前端 type-check/build 通过；版本 0.42.1。
 
 - **0.42.0**（dev）：**结束 0.41.x 开发线，合并 dev-dev 并进入 0.42.0**。
 

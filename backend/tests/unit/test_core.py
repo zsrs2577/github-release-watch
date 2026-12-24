@@ -666,3 +666,131 @@ def test_quiet_hours_end_of_day_window() -> None:
     # 周二 00:00 起不再禁止
     blocked, _ = quiet_hours.is_blocked_now(hours, tz_name="UTC", now=datetime(2026, 12, 22, 0, 0))
     assert blocked is False
+
+
+def test_tag_name_from_source_url_and_fallback() -> None:
+    from app.services import github
+
+    assert (
+        github.tag_name_from_source("https://github.com/acme/app/releases/tag/v0.5.4", "0.5.4")
+        == "v0.5.4"
+    )
+    # URL 中的中文/百分号编码 tag 需解码
+    assert (
+        github.tag_name_from_source(
+            "https://github.com/acme/app/releases/tag/%E5%8F%91%E5%B8%83-1.0", "1.0"
+        )
+        == "发布-1.0"
+    )
+    # 无 source_url 或链接不合规时退回版本号
+    assert github.tag_name_from_source(None, "v1.1.9") == "v1.1.9"
+    assert github.tag_name_from_source("https://example.com/whatever", "2.0.0") == "2.0.0"
+
+
+def test_fetch_tag_commit_message_prefers_commit_and_truncates() -> None:
+    import httpx
+
+    from app.services import github
+
+    long_message = "feat: 长正文\n\n" + ("详细说明。" * 5000)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if path.endswith("/commits/v1.0.0"):
+            return httpx.Response(200, json={"sha": "a" * 40, "commit": {"message": long_message}})
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        message = github.fetch_tag_commit_message(
+            client, "acme", "app", "v1.0.0", token=None, api_base="https://api.github.com", retries=0
+        )
+    finally:
+        client.close()
+    assert message is not None
+    assert message.startswith("feat: 长正文")
+    assert len(message) <= github._TAG_BODY_MAX_CHARS
+    assert message.endswith("（正文过长，已截断）")
+
+
+def test_fetch_tag_commit_message_falls_back_to_annotated_tag() -> None:
+    import httpx
+
+    from app.services import github
+
+    calls: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        calls.append(path)
+        if path.endswith("/commits/v2.0.0"):
+            # commit 标题过短，应继续尝试 annotated tag
+            return httpx.Response(200, json={"sha": "c" * 40, "commit": {"message": "v2.0.0"}})
+        if "/git/ref/tags/v2.0.0" in path:
+            return httpx.Response(
+                200, json={"ref": "refs/tags/v2.0.0", "object": {"type": "tag", "sha": "d" * 40}}
+            )
+        if f"/git/tags/{'d' * 40}" in path:
+            return httpx.Response(
+                200,
+                json={
+                    "tag": "v2.0.0",
+                    "message": "v2.0.0 正式版\n\n- 重构数据模型\n- 修复上传回归",
+                    "object": {"type": "commit", "sha": "c" * 40},
+                },
+            )
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        message = github.fetch_tag_commit_message(
+            client, "acme", "app", "v2.0.0", token=None, api_base="https://api.github.com", retries=0
+        )
+    finally:
+        client.close()
+    assert message is not None
+    assert "重构数据模型" in message
+    assert any("/git/ref/tags/v2.0.0" in path for path in calls)
+
+
+def test_fetch_tag_commit_message_returns_none_when_absent() -> None:
+    import httpx
+
+    from app.services import github
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, json={"message": "Not Found"})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        assert (
+            github.fetch_tag_commit_message(
+                client, "acme", "app", "v9.9.9", token=None, api_base="https://api.github.com", retries=0
+            )
+            is None
+        )
+    finally:
+        client.close()
+
+
+def test_fetch_tag_commit_message_escapes_special_tag_names() -> None:
+    import httpx
+
+    from app.services import github
+
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.raw_path.decode())
+        return httpx.Response(200, json={"sha": "e" * 40, "commit": {"message": "release notes for special tag"}})
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    try:
+        message = github.fetch_tag_commit_message(
+            client, "acme", "app", "release/1.0", token=None, api_base="https://api.github.com", retries=0
+        )
+    finally:
+        client.close()
+    assert message == "release notes for special tag"
+    # 斜杠必须编码，否则会被当成路径分隔导致 404
+    assert "release%2F1.0" in seen[0]

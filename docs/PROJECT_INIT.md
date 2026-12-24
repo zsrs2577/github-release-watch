@@ -305,7 +305,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 |---|---|
 | `repo_groups` | id, name UNIQUE（≤50 字符）, sort_order, is_system（系统分组「未分组」不可删，迁移 v6 创建）, created_at, updated_at |
 | `repos` | id, group_id FK(repo_groups, ON DELETE SET NULL), sort_order（分组内顺序）, name, url UNIQUE, owner, repo, channel, source_strategy, interval_minutes NULL（空=全局默认）, baseline_entries NULL（空=全局默认）, proxy_mode(inherit/proxy/direct), enabled, icon_mime NULL, icon_data BLOB NULL, icon_source_type NULL, icon_source_url NULL, homepage_url NULL, about_json NULL, about_fetched_at NULL, last_version, last_checked_at, last_success_at, next_check_at, last_error, created_at, updated_at |
-| `releases` | id, repo_id FK, version, published_at, is_prerelease, source_url, raw_body, raw_hash, body_source(api/atom/changelog/tags/none), assets_json NULL, packages_json NULL, is_baseline, fetched_at；`UNIQUE(repo_id, version)`；索引 `(repo_id, published_at DESC)` |
+| `releases` | id, repo_id FK, version, published_at, is_prerelease, source_url, raw_body, raw_hash, body_source(api/atom/changelog/tags/commit/none), assets_json NULL, packages_json NULL, is_baseline, fetched_at；`UNIQUE(repo_id, version)`；索引 `(repo_id, published_at DESC)` |
 | `audits` | id, release_id UNIQUE FK, prompt_version, model, draft_json, draft_md, final_md, status(draft/approved/rejected/failed), confidence, high_risk, risk_flags_json, tokens_in, tokens_out, cost_usd, error, review_note, reviewed_at, created_at, updated_at |
 | `runs` | id, repo_id, trigger(schedule/manual/backfill), started_at, finished_at, status(success/partial/error/unchanged), route, fetched_count, new_count, deferred_count, error, meta_json |
 | `jobs` | id, kind(fetch_repo/audit_release), payload_json, status(queued/running/done/failed), priority, dedupe_key, attempts, available_at, leased_until, last_error, created_at, updated_at |
@@ -347,7 +347,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 
 - `auto`：
   1. 优先用 GitHub REST API `GET /repos/{owner}/{repo}/releases?per_page=100&page=N` 分页取全部 release（正文、预发布、发布时间、URL）；
-  2. 用 GitHub API tags（有 token）或 `git ls-remote --tags --refs`（无 token）补全所有 tag；tag 不在 release 中时也记录版本（`body_source=tags`，无正文）；
+  2. 用 GitHub API tags（有 token）或 `git ls-remote --tags --refs`（无 token）补全所有 tag；tag 不在 release 中时也记录版本；若 release 正文为空，则从该 tag 对应的 commit message（annotated tag 优先取 tag message）补充正文并标记 `body_source=commit`，否则保持 `body_source=tags` 无正文；
   3. 认证 API 不可用（网络/限流/未配置）时回退：`releases.atom`（最近条目）+ `git ls-remote` tags，正文从 Atom content；route 记为 `atom+git`，必要时 run 记 partial。
 - `releases`：只取 release 列表（API，失败回退 Atom），不补 tag-only 版本。
 - `tags`：只取 tag 列表（API/git），无正文。
