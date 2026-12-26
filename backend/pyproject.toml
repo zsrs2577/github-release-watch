@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "github-release-watch"
-version = "0.51.2"
+version = "0.52.0"
 description = "自用 GitHub 版本监控与大模型中文审核整理服务"
 requires-python = ">=3.14,<3.15"
 dependencies = [
