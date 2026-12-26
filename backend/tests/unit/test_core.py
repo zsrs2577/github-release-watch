@@ -256,6 +256,34 @@ def test_fetcher_helpers() -> None:
     assert fetcher.hash_body("") is None
     assert fetcher.hash_body("  ") is None
     assert len(fetcher.hash_body("body")) == 64
+    # 正文来源优先级：真实发布说明（API/Atom/CHANGELOG）高于辅助说明（tag/commit）
+    assert fetcher.body_source_priority("api") > fetcher.body_source_priority("atom")
+    assert fetcher.body_source_priority("atom") > fetcher.body_source_priority("commit")
+    assert fetcher.body_source_priority("commit") > fetcher.body_source_priority("tags")
+    assert fetcher.body_source_priority("tags") > fetcher.body_source_priority("none")
+    assert fetcher.body_source_priority(None) == 0
+    assert fetcher.body_source_priority("UNKNOWN") == 0
+    # 普通抓取：空正文会用远端正文补全；辅助说明不能覆盖真实正文
+    assert fetcher.should_refresh_body(
+        trigger="schedule", existing_body="", existing_source="tags", remote_source="api"
+    )
+    assert not fetcher.should_refresh_body(
+        trigger="schedule", existing_body="真实正文", existing_source="api", remote_source="commit"
+    )
+    # 辅助说明（commit/tags）可以被真实正文升级
+    assert fetcher.should_refresh_body(
+        trigger="schedule", existing_body="commit message", existing_source="commit", remote_source="api"
+    )
+    assert fetcher.should_refresh_body(
+        trigger="schedule", existing_body="atom body", existing_source="atom", remote_source="api"
+    )
+    # 同为真实正文且内容有变化时，普通抓取不覆盖，只有 backfill 才刷新
+    assert not fetcher.should_refresh_body(
+        trigger="schedule", existing_body="旧正文", existing_source="api", remote_source="api"
+    )
+    assert fetcher.should_refresh_body(
+        trigger="backfill", existing_body="旧正文", existing_source="api", remote_source="api"
+    )
 
 
 def test_llm_base_url_validation() -> None:

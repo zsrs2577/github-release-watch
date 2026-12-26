@@ -1692,6 +1692,121 @@ def test_annotated_tag_message_preferred_over_short_commit(app_factory) -> None:
         assert release.body_source == "commit"
 
 
+def test_normal_fetch_upgrades_auxiliary_body_to_release_body(app_factory) -> None:
+    """已有正文来自 tag/commit 说明：远端出现真实发布说明后，普通抓取自动升级正文。"""
+
+    fake = FakeGitHub(
+        releases=[_release("v1.0.0", "真实发布说明：新增批量导出与性能优化")],
+        git_tags=["v1.0.0"],
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client,
+        rid,
+        "v1.0.0",
+        raw_body="feat: 辅助的提交说明",
+        published_at="2026-12-01T10:00:00Z",
+        body_source="commit",
+        audit_status="approved",
+        draft_md="## 旧草稿",
+        final_md="## 旧定稿",
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow() - timedelta(days=1)
+        row.last_version = "v1.0.0"
+        row.next_check_at = utcnow() + timedelta(hours=2)
+        db.flush()
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == "真实发布说明：新增批量导出与性能优化"
+        assert release.body_source == "api"
+        audit = db.query(Audit).filter(Audit.release_id == release_id).first()
+        assert audit is not None and audit.status == "draft"
+        assert audit.review_note and audit.review_note.startswith("原文已更新")
+        run = db.query(Run).order_by(Run.id.desc()).first()
+        meta = json.loads(run.meta_json)
+        assert meta["body_changed_versions"] == ["v1.0.0"]
+        assert meta["invalidated_audits"] == ["v1.0.0"]
+
+
+def test_normal_fetch_upgrades_atom_body_to_release_body(app_factory) -> None:
+    """已有正文来自 Atom 回退时，普通抓取拿到 API 正文后自动升级。"""
+
+    fake = FakeGitHub(
+        releases=[_release("v1.1.0", "API 完整发布说明")],
+        git_tags=["v1.1.0"],
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client,
+        rid,
+        "v1.1.0",
+        raw_body="Atom 回退正文",
+        published_at="2026-12-01T10:00:00Z",
+        body_source="atom",
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow() - timedelta(days=1)
+        row.last_version = "v1.1.0"
+        row.next_check_at = utcnow() + timedelta(hours=2)
+        db.flush()
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == "API 完整发布说明"
+        assert release.body_source == "api"
+
+
+def test_normal_fetch_does_not_overwrite_real_body_with_changed_real_body(app_factory) -> None:
+    """同为真实正文时普通抓取不覆盖已有正文（避免频繁失效审核），需 backfill 才刷新。"""
+
+    fake = FakeGitHub(
+        releases=[_release("v1.2.0", "更新后的发布说明")],
+        git_tags=["v1.2.0"],
+    )
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    release_id = seed_release(
+        client,
+        rid,
+        "v1.2.0",
+        raw_body="原有发布说明",
+        published_at="2026-12-01T10:00:00Z",
+        body_source="api",
+        audit_status="approved",
+    )
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_success_at = utcnow() - timedelta(days=1)
+        row.last_version = "v1.2.0"
+        row.next_check_at = utcnow() + timedelta(hours=2)
+        db.flush()
+    assert client.post(f"/api/repos/{rid}/check", headers=headers).status_code == 200
+    client.app.state.scheduler.tick(wait=True)
+    with runtime.session() as db:
+        release = db.get(Release, release_id)
+        assert release.raw_body == "原有发布说明"
+        assert release.body_source == "api"
+        audit = db.query(Audit).filter(Audit.release_id == release_id).first()
+        assert audit is not None and audit.status == "approved"
+
+
 def test_failed_missing_body_version_recovers_on_backfill(app_factory) -> None:
     """此前因正文为空审核失败（重试耗尽）的版本：下一轮抓取自动补正文并重置计数。"""
 

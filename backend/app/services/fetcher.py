@@ -29,6 +29,18 @@ class FetchPermanentError(Exception):
 
 MISSING_BODY_ERROR_PREFIX = "正文为空："
 PACKAGES_BACKFILL_LIMIT = 3
+# 正文来源优先级：真实发布说明（GitHub API / Atom / CHANGELOG）优先于辅助来源
+# （tag/commit 说明、空 tags）。普通抓取只在正文为空、或远端来源优先级更高（例如先前
+# 只能拿到 commit 说明，现在 release 已有真实正文）时更新已有正文，避免辅助说明占住正文；
+# backfill 仍可刷新任意已有正文。
+BODY_SOURCE_PRIORITY: dict[str, int] = {
+    "api": 40,
+    "atom": 30,
+    "changelog": 30,
+    "commit": 20,
+    "tags": 10,
+    "none": 0,
+}
 # 大部分仓库单次抓取只会新增少量版本；批量空正文仓库（如 Chromium 构建）需要更大的
 # 单轮配额，否则旧的失败版本会长期轮不到。匿名 API 每小时仅 60 次，单独收紧。
 TAG_BODY_LOOKUP_LIMIT = 50
@@ -352,6 +364,29 @@ def _assets_json(assets: list[dict[str, Any]] | None) -> str | None:
     return json.dumps(assets, ensure_ascii=False, sort_keys=True)
 
 
+def body_source_priority(source: str | None) -> int:
+    """正文来源优先级：数值越大越接近真实发布说明。"""
+
+    return BODY_SOURCE_PRIORITY.get((source or "none").strip().lower(), 0)
+
+
+def should_refresh_body(
+    *,
+    trigger: str,
+    existing_body: str,
+    existing_source: str | None,
+    remote_source: str | None,
+) -> bool:
+    """是否用远端正文覆盖已有正文：先处理真实正文，没有正文才保留辅助信息。"""
+
+    if trigger == "backfill":
+        return True
+    if not existing_body.strip():
+        return True
+    # 普通抓取只在远端来源更接近真实正文时升级（如 commit 说明 → release 正文、空 tags → API）。
+    return body_source_priority(remote_source) > body_source_priority(existing_source)
+
+
 def _repo_release_audits(db: Session, release_ids: list[int]) -> dict[int, Audit]:
     if not release_ids:
         return {}
@@ -468,7 +503,7 @@ def process_fetch_result(
             deferred = candidates[max_new:]
             deferred_versions = [item.version for item in deferred]
         meta["deferred_versions"] = deferred_versions
-        # 已存在版本的正文/时间/URL 补全（普通抓取补缺，backfill 可刷新）
+        # 已存在版本的正文/时间/URL 补全（普通抓取按来源优先级升级，backfill 可刷新）
         for remote in pool:
             key = github.canon(remote.version)
             release = existing.get(key)
@@ -478,7 +513,12 @@ def process_fetch_result(
             remote_body = remote.raw_body or ""
             existing_body = release.raw_body or ""
             if remote_body.strip() and remote_body != existing_body:
-                if trigger == "backfill" or not existing_body.strip():
+                if should_refresh_body(
+                    trigger=trigger,
+                    existing_body=existing_body,
+                    existing_source=release.body_source,
+                    remote_source=remote.body_source,
+                ):
                     release.raw_body = remote_body
                     release.raw_hash = hash_body(remote_body)
                     release.body_source = remote.body_source
@@ -795,10 +835,11 @@ def resolve_missing_tag_bodies(
 ) -> int:
     """为 release 正文为空的版本补充 tag/commit 说明（GitHub 页面实际展示的文字）。
 
-    只在以下情况抓取：此前因“正文为空”审核失败且已耗尽自动重试的版本、本轮新发现的
-    版本、backfill 任务中的空正文版本。失败版本优先，避免持续新增的空正文版本把配额占满，
-    导致旧失败记录永远轮不到。每轮最多处理 ``limit`` 条；匿名 API 进一步收紧。
-    网络请求前释放写事务，与 ``fetch_commit_context`` 保持一致。
+    只在版本没有任何真实正文时才补充（辅助信息）；远端已有 release 正文（API/Atom/CHANGELOG）
+    的版本不会触发，避免辅助说明占住真实正文。只处理：此前因“正文为空”审核失败且已耗尽
+    自动重试的版本、本轮新发现的空正文版本、backfill 任务中的空正文版本。失败版本优先，避免
+    持续新增的空正文版本把配额占满，导致旧失败记录永远轮不到。每轮最多处理 ``limit`` 条；
+    匿名 API 进一步收紧。网络请求前释放写事务，与 ``fetch_commit_context`` 保持一致。
     """
 
     empty_versions = [

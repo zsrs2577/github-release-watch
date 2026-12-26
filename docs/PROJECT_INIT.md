@@ -339,7 +339,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 - 版本号规则重置兼容：仓库已有带发布时间的版本时，增量发现以发布时间为主（发布时间更新的版本即使语义版本更小也入库；无发布时间的旧 tag 不再参与增量发现），避免旧 `0.22.x` 压过当前 `v0.8.x`；`last_version`、`latest_release` 与版本时间线均按发布时间优先、无发布时间条目置后。
 - 单仓库去重：queued/running 的 fetch 任务最多一个；手动检查复用或在无活动任务时入队。
 - 失败任务按 `job_max_attempts` 重试（退避），最终失败写入 run error 与仓库 `last_error`。任务租约 10 分钟，重启后回收过期的 running 任务。
-- 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。空正文补全会优先使用 tag/commit 说明（`body_source=commit`）；批量空正文仓库中，已因正文为空失败的存量版本优先于新版本处理，每轮最多 50 条（匿名 API 8 条），避免旧失败记录被持续新增的空正文版本挤掉。
+- 正文缺失自动补全：抓取/回填后 `raw_body` 仍为空的版本，调度器按 `version_refetch_max_attempts` 自动入队 `backfill` 重新获取（入队间隔 60s 起指数退避）；每轮尝试计数并记录时间；正文补全后计数清零。次数耗尽仍为空时，创建/更新失败审核（`audits.status=failed`，错误以「正文为空：」开头）进入失败待审队列交人工处理，不再自动循环。人工「彻底重新获取」会重置计数并立即入队。**只有版本没有任何真实正文时**才会用 tag/commit 说明（`body_source=commit`）辅助补全；一旦远端 release 出现真实正文，后续自动抓取会按来源优先级把正文升级为真实发布说明（见 9.3）；批量空正文仓库中，已因正文为空失败的存量版本优先于新版本处理，每轮最多 50 条（匿名 API 8 条），避免旧失败记录被持续新增的空正文版本挤掉。
 - 失败审核（`audits.status=failed`）若错误属于已知可重试类型（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务重试耗尽后按 `review_auto_retry_enabled` 与 `review_auto_retry_max_rounds` 自动重新入队；自动重试成功后轮次清零，手动重审也会清零。
 - `source_strategy`：`auto`（默认）、`releases`、`tags`、`changelog`；`channel`：`stable` 过滤预发布，`any` 全部保留。
 - 手动检查：`POST /api/repos/{id}/check`；回填：`POST /api/repos/{id}/backfill`（elevate）重新拉取正文/补审缺失版本。
@@ -360,6 +360,7 @@ GitHub 授权与本站登录是两件事：本站登录仍用管理员密码 + T
 ### 9.3 正文与回退
 
 - release 正文取 API `body`；Atom 回退时取 `<content>` 转文本并保存；tag-only 无正文；changelog 取对应版本段落。
+- 正文来源优先级：真实发布说明（`api` > `atom`/`changelog`）高于辅助说明（`commit` > `tags` > `none`）。普通定时/手动抓取只在已有正文为空、或远端来源优先级更高（例如先前只能取到 tag/commit 说明，现在 release 已有真实正文；或 Atom 回退被 API 正文取代）时更新已有正文，并触发旧审核失效与重新排队；同为真实正文的内容变化需回填（「重新获取正文」）才刷新，避免频繁失效审核。tag/commit 辅助说明只在版本没有任何真实正文时才会请求，不会覆盖已有真实正文。
 - 正文 URL：release `html_url`；无 release 时为 `https://github.com/{owner}/{repo}/releases/tag/{tag}`。
 - 回填（backfill）：重新抓取并补全已存在记录的正文/时间/URL，然后为新增到 data 且可审核的版本补队审核。
 - 所有出站请求带超时，失败重试有限次；错误信息压成单行进入 run error/任务错误日志，不泄漏 token/代理凭据。
