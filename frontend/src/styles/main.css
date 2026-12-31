@@ -986,6 +986,13 @@ button {
   word-break: break-all;
 }
 
+/* 非分组视角下的分组名：始终独占一行，避免随仓库地址长度在「同行 / 换行」之间跳动 */
+.repo-group-line {
+  display: flex;
+  margin-top: 4px;
+  line-height: 1.4;
+}
+
 .repo-slug-link {
   display: inline-block;
   line-height: 1.5;
