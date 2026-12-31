@@ -54,7 +54,7 @@ FastAPI / Uvicorn 单进程
 backend/                 FastAPI 后端（app/、tests/、pyproject.toml、uv.lock）
 frontend/                Vue 3 + Naive UI 前端（src/、dist/ 构建产物）
 deploy/                  docker-compose.yml、env.example、部署说明
-docs/                    设计（PROJECT_INIT.md）、API（API.md）、开发说明（DEVELOPMENT.md）
+docs/                    设计（PROJECT_INIT.md）、API（API.md）、开发说明（DEVELOPMENT.md）、可复刻架构（ARCHITECTURE.md）
 .github/workflows/       CI 测试、GHCR 镜像构建与冒烟
 Dockerfile, .dockerignore
 VERSION.md               版本管理规则与变更记录

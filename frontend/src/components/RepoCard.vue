@@ -165,7 +165,9 @@ const latestReleaseTitle = computed(() => {
                 />
               </svg>
             </a>
-            <n-tag v-if="groupLabel" size="small" :bordered="false" type="info">{{ groupLabel }}</n-tag>
+          </div>
+          <div v-if="groupLabel" class="repo-group-line">
+            <n-tag size="small" :bordered="false" type="info">{{ groupLabel }}</n-tag>
           </div>
         </div>
       </div>
