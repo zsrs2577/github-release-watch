@@ -2,15 +2,17 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Request, Response
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..core.errors import AppError
+from ..core.timeutil import utcnow
 from ..db.models import Audit, Release, Repo, SessionRecord
 from ..schemas.requests import ApproveRequest, RejectRequest, VersionPatchRequest
 from ..schemas.serializers import release_detail
 from ..services import audit as audit_service
-from ..services import fetcher, jobs, quiet_hours, review, settings as settings_service
+from ..services import fetcher, jobs, quiet_hours, review, search, settings as settings_service
 from ..services.runtime import AppRuntime
 from .deps import (
     audit_context,
@@ -208,3 +210,60 @@ def refetch_version(
         "repo_id": repo.id,
         "release_id": release.id,
     }
+
+
+@router.delete("/{release_id}", dependencies=[Depends(require_elevate)])
+def delete_version(
+    release_id: int,
+    request: Request,
+    db: Session = Depends(get_db),
+) -> Response:
+    """删除单个版本（含审核记录、相关任务与搜索索引），并重算仓库最近版本。
+
+    用于清理被上游删除/回滚的条目：这类条目若继续留在库里，会被当作「已记录版本」
+    参与抓取比对，触发「版本回归」永久错误，阻塞仓库后续抓取。
+    """
+
+    ip, prefix = audit_context(request)
+    release = _get_release(db, release_id)
+    repo = db.get(Repo, release.repo_id)
+    version = release.version
+    audit = review.get_audit(db, release.id)
+    audit_status = audit.status if audit is not None else None
+    removed_jobs = jobs.delete_jobs_for_release(db, release.id)
+    search.delete_release_index(db, release.id)
+    db.execute(delete(Audit).where(Audit.release_id == release.id))
+    db.delete(release)
+    db.flush()
+    cleared_regression = False
+    repo_id: int | None = None
+    if repo is not None:
+        repo_id = repo.id
+        remaining = db.execute(select(Release).where(Release.repo_id == repo.id)).scalars().all()
+        repo.last_version = fetcher.latest_version_name(remaining)
+        if (repo.last_error or "").startswith("版本回归"):
+            # 被上游删除的版本曾作为「已记录最大版本」导致版本回归永久失败；
+            # 删除后清除该错误并立即安排下一轮检查，解除阻塞。
+            repo.last_error = None
+            repo.next_check_at = utcnow()
+            cleared_regression = True
+        repo.updated_at = utcnow()
+    audit_service.audit_event(
+        db,
+        "version.delete",
+        result="success",
+        target=f"{repo.owner}/{repo.repo}@{version}" if repo is not None else version,
+        detail={
+            "release_id": release_id,
+            "repo_id": repo_id,
+            "version": version,
+            "audit_status": audit_status,
+            "removed_jobs": removed_jobs,
+            "cleared_regression": cleared_regression,
+        },
+        ip=ip,
+        session_id=prefix,
+    )
+    db.commit()
+    wake_scheduler(request)
+    return Response(status_code=204)

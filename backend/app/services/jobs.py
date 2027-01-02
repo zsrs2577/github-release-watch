@@ -252,3 +252,18 @@ def delete_jobs_for_repo(db: Session, repo_id: int, release_ids: list[int] | Non
             db.delete(job)
             removed += 1
     return removed
+
+
+def delete_jobs_for_release(db: Session, release_id: int) -> int:
+    """删除单个版本相关的审核/安装包任务（含历史任务），不影响仓库抓取任务。"""
+
+    jobs = db.execute(
+        select(Job).where(Job.kind.in_((JOB_AUDIT, JOB_PACKAGES)))
+    ).scalars().all()
+    removed = 0
+    for job in jobs:
+        payload = get_job_payload(job)
+        if payload.get("release_id") == release_id:
+            db.delete(job)
+            removed += 1
+    return removed

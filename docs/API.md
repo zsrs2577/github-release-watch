@@ -495,6 +495,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 | POST `/api/versions/{id}/reject` | 驳回，body 可选 `{"note"?: string}` | 会话 + CSRF |
 | POST `/api/versions/{id}/reaudit` | 重新审核（入队） | 会话 + CSRF |
 | POST `/api/versions/{id}/refetch` | 重新获取正文：重置该版本自动重试计数并加入仓库回填任务 | 会话 + CSRF + elevate |
+| DELETE `/api/versions/{id}` | 删除单个版本（含审核、相关任务、搜索索引），重算仓库最近版本；若仓库因版本回归被锁死则清除 `last_error` 并立即安排下一轮检查 | 会话 + CSRF + elevate |
 | GET `/api/reviews` | 复核队列 | 会话 |
 | POST `/api/reviews/bulk` | 批量通过/驳回/重审/重新获取正文 | 会话 + CSRF + elevate |
 
@@ -505,6 +506,7 @@ GitHub OAuth App 需在 GitHub 设置中登记回调地址 `callback_url`。默�
 - 失败审核若属于已知可重试错误（LLM 输出校验失败、上游请求失败/超时/网络错误等），调度器会在任务级重试耗尽后自动重新入队；审核先转为 `draft`（不再出现在 failed 队列），成功后回到正常流转；自动重试轮次与成功/手动重审后的重置规则见设置 `review_auto_retry_max_rounds`。
 - reaudit 响应 `{"job_id": 21, "enqueued": true}`；无正文 409 `NO_RELEASE_BODY`，LLM 未配置 409 `LLM_NOT_CONFIGURED`，预算耗尽 429 `LLM_BUDGET_EXHAUSTED`，已有进行中的审核任务时 `enqueued:false` 复用 job。
 - refetch 响应 `{"job_id": 21, "enqueued": true, "status": "queued", "repo_id": 1, "release_id": 5}`；已有进行中的仓库抓取任务时 `enqueued:false` 并复用之。
+- 删除版本（DELETE）返回 204；清理该版本的审核记录、`audit_release`/`release_packages` 任务（不影响仓库抓取任务）与 FTS 搜索索引，并按「发布时间优先、语义版本兜底」重算 `repo.last_version`。若仓库 `last_error` 以「版本回归」开头（上游删除了本地已记录的最大版本时会出现），会清空该错误并把 `next_check_at` 设为当前时间，立即解除阻塞；审计日志记录 `version.delete`（target 为 `owner/repo@version`）。适用于清理上游已删除或回滚的版本——这类条目留在库里会持续参与版本比对并阻断抓取。
 - 抓取或回填发现已有版本正文发生变化时，旧审核结果立即失效并进入重新审核流程；运行记录 `meta` 中会出现 `body_changed_versions` 与 `invalidated_audits`。
 - 审核完成的 `draft_md`/`final_md` 会同步更新 FTS 索引。
 
