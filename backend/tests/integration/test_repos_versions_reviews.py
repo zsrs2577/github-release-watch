@@ -955,6 +955,59 @@ def test_version_refetch_requires_elevate_and_resets_attempts(client, settings) 
     assert logs["total"] >= 1
 
 
+def test_delete_version_requires_elevate_cleans_relations_and_recomputes_last_version(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers, name="DeleteVersionRepo", url="https://github.com/acme/delver")
+    rid = repo["id"]
+    keep_id = seed_release(client, rid, "v1.0.0", raw_body="keep-this-body", audit_status="approved", published_at="2026-11-01T00:00:00Z")
+    remove_id = seed_release(client, rid, "v2.0.0", raw_body="delete-this-version-body", audit_status="rejected", published_at="2026-12-01T00:00:00Z")
+    runtime = client.app.state.runtime
+    with runtime.session() as db:
+        row = db.get(Repo, rid)
+        row.last_version = "v2.0.0"
+        row.last_error = "版本回归：最新版本 v1.5.0 小于已记录版本 v2.0.0（可能回滚或版本号规则变化），请人工确认"
+        row.next_check_at = utcnow() + timedelta(hours=6)
+        jobs_service.enqueue_audit(db, remove_id, "manual")
+        jobs_service.enqueue_fetch(db, rid, "manual")
+        db.flush()
+    assert client.get("/api/search", params={"q": "delete-this-version-body"}).json()["total"] == 1
+    expire_elevation(client)
+    denied = client.delete(f"/api/versions/{remove_id}", headers=headers)
+    assert denied.status_code == 403
+    assert denied.json()["error"]["code"] == "ELEVATE_REQUIRED"
+    _elevate(client, settings, headers)
+    removed = client.delete(f"/api/versions/{remove_id}", headers=headers)
+    assert removed.status_code == 204
+    assert client.get(f"/api/versions/{remove_id}").status_code == 404
+    assert client.get(f"/api/versions/{keep_id}").status_code == 200
+    assert client.get("/api/search", params={"q": "delete-this-version-body"}).json()["total"] == 0
+    assert client.get("/api/search", params={"q": "keep-this-body"}).json()["total"] == 1
+    with runtime.session() as db:
+        assert db.get(Release, remove_id) is None
+        assert db.query(Audit).filter(Audit.release_id == remove_id).count() == 0
+        assert db.query(Audit).filter(Audit.release_id == keep_id).count() == 1
+        # 只删该版本的审核任务，仓库抓取任务保留
+        remaining_jobs = db.query(Job).all()
+        assert all(job.kind != jobs_service.JOB_AUDIT for job in remaining_jobs)
+        assert any(job.kind == jobs_service.JOB_FETCH for job in remaining_jobs)
+        row = db.get(Repo, rid)
+        assert row.last_version == "v1.0.0"
+        assert row.last_error is None
+        assert row.next_check_at is not None and row.next_check_at <= utcnow()
+    logs = client.get("/api/audit-log", params={"action": "version.delete"}).json()
+    assert logs["total"] == 1
+    assert logs["items"][0]["target"] == "acme/delver@v2.0.0"
+    assert logs["items"][0]["detail"]["cleared_regression"] is True
+
+
+def test_delete_missing_version_returns_404(client, settings) -> None:
+    headers = auth_headers(login(client, settings))
+    _elevate(client, settings, headers)
+    response = client.delete("/api/versions/9999", headers=headers)
+    assert response.status_code == 404
+    assert response.json()["error"]["code"] == "NOT_FOUND"
+
+
 def test_reviews_bulk_refetch_resets_attempts_and_enqueues_backfill(client, settings) -> None:
     headers = auth_headers(login(client, settings))
     repo = create_repo(client, headers, name="RefetchRepo", url="https://github.com/acme/refetch")

@@ -19,7 +19,15 @@ from app.db.models import Audit, Job, LlmCall, Release, Repo, Run, Secret
 from app.services import fetcher
 from app.services import jobs as jobs_service
 from app.services import secrets as secrets_service
-from conftest import auth_headers, create_repo, login, seed_release
+from conftest import (
+    auth_headers,
+    create_repo,
+    expire_elevation,
+    fresh_totp,
+    login,
+    reset_totp_replay,
+    seed_release,
+)
 
 
 def _release(
@@ -266,6 +274,12 @@ def _configure_llm(client, headers) -> None:
         headers=headers,
         json={"llm_base_url": "https://llm.test/v1", "llm_model": "mock-model", "llm_api_key": "sk-fetch-test-1"},
     )
+    assert response.status_code == 200, response.text
+
+
+def _elevate(client, settings, headers) -> None:
+    reset_totp_replay(client)
+    response = client.post("/api/auth/elevate", headers=headers, json={"totp": fresh_totp(client, settings)})
     assert response.status_code == 200, response.text
 
 
@@ -1018,6 +1032,53 @@ def test_fetch_version_regression_permanent_error(app_factory) -> None:
         row = db.get(Repo, rid)
         assert row.last_version == "v2.0.0"
         assert "版本回归" in (row.last_error or "")
+
+
+def test_delete_upstream_removed_version_unblocks_version_regression(app_factory) -> None:
+    """上游删除已入库的最大版本会触发版本回归；删除该版本后应解除阻塞并继续发现新版本。"""
+
+    fake = FakeGitHub(releases=[_release("v1.0.0", "one"), _release("v2.0.0", "two")], git_tags=["v1.0.0", "v2.0.0"])
+    client, settings = _open_github(app_factory, fake)
+    headers = auth_headers(login(client, settings))
+    repo = create_repo(client, headers)
+    rid = repo["id"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    with client.app.state.runtime.session() as db:
+        removed = db.query(Release).filter(Release.version == "v2.0.0").one()
+        removed_id = removed.id
+    # 上游删除 v2.0.0 并只保留较新的 v1.5.0：已知最大版本仍是 v2.0.0 → 版本回归永久失败
+    fake.releases = [_release("v1.0.0", "one"), _release("v1.5.0", "one five")]
+    fake.git_tags = ["v1.0.0", "v1.5.0"]
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    runs = _runs(client)
+    assert runs[-1].status == "error"
+    assert "版本回归" in (runs[-1].error or "")
+    with client.app.state.runtime.session() as db:
+        row = db.get(Repo, rid)
+        assert row.last_version == "v2.0.0"
+        assert "版本回归" in (row.last_error or "")
+    # 删除被上游移除的 v2.0.0（需 elevate）：重算 last_version 并清除版本回归错误
+    expire_elevation(client)
+    assert client.delete(f"/api/versions/{removed_id}", headers=headers).status_code == 403
+    _elevate(client, settings, headers)
+    assert client.delete(f"/api/versions/{removed_id}", headers=headers).status_code == 204
+    with client.app.state.runtime.session() as db:
+        assert db.get(Release, removed_id) is None
+        row = db.get(Repo, rid)
+        assert row.last_version == "v1.0.0"
+        assert row.last_error is None
+    # 再手动检查：不再被版本回归阻塞，v1.5.0 正常入库
+    client.post(f"/api/repos/{rid}/check", headers=headers)
+    client.app.state.scheduler.tick(wait=True)
+    runs = _runs(client)
+    assert runs[-1].status == "success"
+    with client.app.state.runtime.session() as db:
+        assert {r.version for r in db.query(Release).filter(Release.repo_id == rid)} == {"v1.0.0", "v1.5.0"}
+        row = db.get(Repo, rid)
+        assert row.last_version == "v1.5.0"
+        assert row.last_error is None
 
 
 def test_fetch_tags_strategy_with_token_uses_tags_api(app_factory) -> None:

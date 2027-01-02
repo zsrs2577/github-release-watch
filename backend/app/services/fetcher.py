@@ -323,6 +323,14 @@ def _recency_key(item: Any) -> tuple[int, datetime, Any]:
     )
 
 
+def latest_version_name(releases: list[Release]) -> str | None:
+    """按发布时间优先、语义版本兜底的规则返回最近版本的版本号。"""
+
+    if not releases:
+        return None
+    return max(releases, key=_recency_key).version
+
+
 def _pick_baseline(pool: list[Any], limit: int) -> list[Any]:
     """baseline 优先取最近发布的版本，避免旧版本号规则重置后选中远古 tag。"""
 

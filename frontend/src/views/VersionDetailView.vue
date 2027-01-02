@@ -62,6 +62,7 @@ const rejectNoteInput = ref('')
 
 const reauditing = ref(false)
 const refetching = ref(false)
+const deleting = ref(false)
 const auditJobs = ref<AuditJob[]>([])
 const auditJobsLoading = ref(false)
 const auditJobsError = ref('')
@@ -332,6 +333,30 @@ async function handleRefetch(): Promise<void> {
   }
 }
 
+async function handleDelete(): Promise<void> {
+  if (!detail.value || deleting.value) return
+  const current = detail.value
+  const confirmed = await confirmAction({
+    title: `删除版本「${current.version}」`,
+    content:
+      '将删除该版本及其审核记录、相关任务与搜索索引，且不可恢复。适用于上游已删除/回滚的版本；删除后会重算仓库最近版本并解除版本回归阻塞。该操作需要 TOTP 二次验证。',
+    positiveText: '确认删除',
+    negativeText: '取消',
+    type: 'error',
+  })
+  if (!confirmed) return
+  deleting.value = true
+  try {
+    await versionsApi.remove(current.id)
+    notifySuccess(`已删除版本「${current.version}」`)
+    void router.push({ name: 'repo-detail', params: { id: current.repo.id } })
+  } catch (caught) {
+    notifyError(caught)
+  } finally {
+    deleting.value = false
+  }
+}
+
 function handleContentTabChange(value: 'draft' | 'final'): void {
   contentTab.value = value
 }
@@ -395,6 +420,7 @@ onMounted(() => {
         <n-button type="warning" secondary :loading="reauditing" @click="handleReaudit">
           {{ audit ? '重新审核' : '开始审核' }}
         </n-button>
+        <n-button type="error" secondary :loading="deleting" @click="handleDelete">删除版本</n-button>
       </template>
     </PageHeader>
 

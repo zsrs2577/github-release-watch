@@ -186,6 +186,8 @@ export const versionsApi = {
 
   refetch: (id: number) =>
     apiRequest<RefetchResponse>(`/api/versions/${id}/refetch`, { method: 'POST' }),
+
+  remove: (id: number) => apiRequest<void>(`/api/versions/${id}`, { method: 'DELETE' }),
 }
 
 export const reviewsApi = {
